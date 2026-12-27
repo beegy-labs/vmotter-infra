@@ -28,7 +28,7 @@
   import InternalNetwork from './features/networking/InternalNetwork.svelte';
   import DeviceKeys from './features/identity/DeviceKeys.svelte';
   import Workspace from './app/Workspace.svelte';
-  import { canOpenAdminPage, consoleArea, hasMonitorRoute, managementPage, managementView, monitorRoute, writeMonitorRoute } from './app/admin-navigation.js';
+  import { canOpenAdminPage, consoleArea, hasMonitorRoute, managementPage, managementView, monitorRoute, workspacePage, writeMonitorRoute } from './app/admin-navigation.js';
   import { pageTitles } from './app/admin-navigation.js';
   import AdminFleet from './features/monitoring/AdminFleet.svelte';
   import FleetRegistry from './features/monitoring/FleetRegistry.svelte';
@@ -42,7 +42,6 @@
   import Monitoring from './features/monitoring/Monitoring.svelte';
   import InstanceTemplates from './features/compute/InstanceTemplates.svelte';
   import InstanceMetrics from './shared/observability/InstanceMetrics.svelte';
-  import otter from './assets/otter.png';
 
   let locale = $state(initialLocale());
   let ui = $state(null);
@@ -72,12 +71,17 @@
     rememberLocale(locale);
   });
 
-  let username = $state('admin');
+  let username = $state('');
   let password = $state('');
   let currentPassword = $state('');
   let newPassword = $state('');
   let confirmPassword = $state('');
   let notice = $state('');
+  let sessionExpired = $derived(notice === 'Your session expired. Sign in again.');
+  let accessHeading = $state();
+  $effect(() => {
+    accessHeading?.focus();
+  });
   let workers = $state([]);
   let jobs = $state([]);
   let instances = $state([]);
@@ -98,6 +102,7 @@
   let confirmationInput = $state(null);
   let confirmation = $state('');
   let page = $state('instances');
+  let routeDenied = $state(false);
   let registryHost = $state('');
   let overviewCluster = $state('');
   let overviewRegion = $state('');
@@ -183,6 +188,7 @@
 
   function api(path, options = {}) {
     return request(path, options, t, () => {
+      if (connected) notice = 'Your session expired. Sign in again.';
       connected = false;
       role = null;
       launch.dismissReceipt();
@@ -227,15 +233,14 @@
     role = session.role;
     accountReadOnly = !!session.read_only;
     managedAccount = !!session.managed;
+    readWorkspacePage();
     if (projectUser) {
-      page = consolePageFromUrl() ?? (readOnly ? 'instance-metrics' : 'instances');
       [instances, domainSettings] = await Promise.all([api('/api/instances'), api('/api/load-balancers/options')]);
       connected = true;
-      loadPage(page);
+      if (!routeDenied) loadPage(page);
       return;
     }
     if (role === 'viewer') {
-      if (!canOpenAdminPage(page, false)) page = 'fleet';
       connected = true;
       return;
     }
@@ -256,7 +261,7 @@
     else networkTargets = nextGuests;
     domainSettings = nextDomains;
     connected = true;
-    if (page !== 'instance-metrics') loadPage(page);
+    if (!routeDenied && page !== 'instance-metrics') loadPage(page);
   }
 
   async function signOut() {
@@ -319,7 +324,7 @@
   }
 
   async function refresh(manual = false) {
-    if (!connected || refreshInFlight || busy) return;
+    if (!connected || routeDenied || refreshInFlight || busy) return;
     const view = page;
     const trackingLaunch = view === 'launch' && !!launch.receipt;
     const isInstances = trackingLaunch || ['instances', 'instance-detail', 'instance-metrics'].includes(view);
@@ -433,44 +438,28 @@
     return destination;
   }
 
-  function consolePageFromUrl() {
+  function readWorkspacePage() {
     const params = new URLSearchParams(window.location.search);
-    const requested = params.get('view');
-    const view = requested === 'worker-group' && (projectUser || ui?.surface === 'console') ? 'vks-access' : requested;
-    if (view === 'profile' && !managedAccount) return null;
-    if (projectUser) {
-      const allowed = readOnly ? ['instance-metrics', 'balancer-traffic', 'profile', ...(managedAccount ? ['vks-access'] : [])]
-        : ['instances', 'instance-detail', 'instance-metrics', 'ssh-keys', 'load-balancers', 'balancer-traffic', 'vks-access', 'profile'];
-      if (!allowed.includes(view)) return null;
-    }
-    if (view === 'instance-detail' && params.get('area') === 'manage') {
-      networkInstanceId = params.get('instance');
-      return networkInstanceId ? view : 'instances';
-    }
-    return consoleArea(view) === params.get('area') ? view : null;
+    const destination = workspacePage(params, ui.surface, readOnly, projectUser, managedAccount);
+    page = destination.page;
+    routeDenied = destination.denied;
+    if (routeDenied) return;
+    if (page === 'instance-detail') networkInstanceId = params.get('instance');
+    if (!projectUser && observing && hasMonitorRoute(page)) monitorPageFromUrl();
+    if (!projectUser && observing && params.get('area') === 'manage') managementPageFromUrl();
   }
 
   function restoreMonitorPage() {
     if (!connected) return;
     sshInstance = null;
-    const area = new URLSearchParams(window.location.search).get('area');
-    if (computing && (!observing || !area || consolePageFromUrl())) {
-      page = consolePageFromUrl() ?? (readOnly ? 'instance-metrics' : 'instances');
-      loadPage(page);
-      return;
-    }
-    const destination = area === 'monitor' ? monitorPageFromUrl()
-      : area === 'manage' && management ? managementPageFromUrl() : null;
-    if (destination && canOpenAdminPage(destination, management)) {
-      page = destination;
-      loadPage(page);
-    } else if (adminSurface) {
-      page = 'fleet';
-    }
+    error = '';
+    readWorkspacePage();
+    if (!routeDenied) loadPage(page);
   }
 
   function loadPage(destination) {
     if (computing) {
+      if (destination === 'launch') launch.prepareLaunch();
       if (['load-balancers', 'balancer-traffic'].includes(destination)) balancers.openLoadBalancers();
       if (['instances', 'instance-metrics', 'ssh-keys'].includes(destination)) void refresh();
     }
@@ -507,6 +496,7 @@
 
   function navigate(destination, load) {
     error = '';
+    routeDenied = false;
     const url = new URL(window.location.href);
     const scopeKeys = ['view', 'status', 'q', 'cluster', 'region', 'workload', 'node', 'nodeCluster', 'network', 'vpc', 'subnet', 'port', 'host', 'event', 'layout', 'worker', 'zone', 'site', 'role', 'state', 'offset', 'limit', 'pod', 'tab', 'instance'];
     const area = consoleArea(destination === 'instance-detail' || destination === 'launch' ? 'instances' : destination);
@@ -517,7 +507,7 @@
       if (destination === 'instance-detail') url.searchParams.set('instance', networkInstanceId);
       if (page === 'launch' || (page === 'instance-detail' && destination === 'instances')) history.replaceState(history.state, '', url);
       else if (url.href !== window.location.href) history.pushState(history.state, '', url);
-    } else if (hasMonitorRoute(destination)) {
+    } else if (observing && hasMonitorRoute(destination)) {
       for (const key of scopeKeys) url.searchParams.delete(key);
       const scopes = {
         overview: { cluster: overviewCluster, region: overviewRegion },
@@ -648,9 +638,6 @@
     startupError = '';
     try {
       ui = await api('/ui/config');
-      page = (computing && consolePageFromUrl()) ||
-        (adminSurface || (observing && new URLSearchParams(location.search).has('area'))
-          ? managementPageFromUrl() ?? monitorPageFromUrl() : 'instances');
       await loadDashboard();
     } catch (failure) {
       if (failure.status !== 401 || !ui) startupError = failure.message;
@@ -706,10 +693,6 @@
   {/await}
 {/snippet}
 
-{#snippet brand()}
-  <div class="brand"><img class="brand-mark" src="/vmotter-mark.png?v=2" alt="" />VMOtter</div>
-{/snippet}
-
 {#snippet languagePicker()}
   <label class="language-picker"><span>{t('Language')}</span>
     <select bind:value={locale}>
@@ -720,11 +703,21 @@
   </label>
 {/snippet}
 
+{#snippet deniedView()}
+  <main class="auth-shell auth-shell--single">
+    <section class="auth-content access-denied" aria-labelledby="access-denied-title">
+      <p class="auth-brand">VMOtter · Infra</p>
+      <h1 id="access-denied-title" aria-describedby="access-denied-description" tabindex="-1" bind:this={accessHeading}>{t('Page unavailable')}</h1>
+      <p id="access-denied-description" class="auth-description" role="status">{t('This page is unavailable for the current account.')}</p>
+      <button class="primary" type="button" onclick={() => selectAndFocusWorkspace(page)}>{t('Open dashboard')}</button>
+    </section>
+  </main>
+{/snippet}
 
 {#if initializing || startupError}
-  <main class="startup">
-    <div class="startup-content">
-      {@render brand()}
+  <main class="auth-shell auth-shell--single">
+    <div class="auth-content">
+      <p class="auth-brand">VMOtter · Infra</p>
       {#if startupError}
         <p class="error" role="alert">{t(startupError)}</p>
         <button type="button" class="secondary" onclick={initializeDashboard}>{t('Retry')}</button>
@@ -735,25 +728,28 @@
   </main>
 {:else if !connected}
   <main class="auth-shell">
-    <section class="auth-art" aria-label="VMOtter">
-      {@render brand()}
-      <img src={otter} alt={t("VMOtter's otter holding a server")} width="540" height="540" />
-    </section>
-    <section class="auth-form">
-      <form onsubmit={connect}>
+    <div class="auth-rail" aria-hidden="true">VMOtter · Infra</div>
+    <form class="auth-content auth-form" aria-labelledby="sign-in-title" onsubmit={connect}>
+      <div class="auth-top">
+        <p class="auth-brand">VMOtter · Infra</p>
         {@render languagePicker()}
-        <h1>{t(ui?.surface === 'console' ? 'Console sign-in' : 'Infrastructure sign-in')}</h1>
-        <p class="muted">{t(ui?.surface === 'admin' ? 'Sign in to manage infrastructure.' : 'Sign in to manage virtual machines.')}</p>
-        {#if error}<p class="error" role="alert">{t(error, { min: passwordMin, max: passwordMax })}</p>{/if}
-        {#if notice}<p class="notice" role="status">{t(notice)}</p>{/if}
-        <label>{t("Username")} <input bind:value={username} autocomplete="username" required /></label>
-        <label>{t("Password")} <input type="password" bind:value={password} autocomplete="current-password" required /></label>
-        <button class="primary" disabled={busy || !ui}>{t(busy ? 'Signing in…' : 'Sign in')}</button>
-      </form>
-    </section>
+      </div>
+      {#if sessionExpired}
+        <h1 id="sign-in-title" aria-describedby="session-expired-description" tabindex="-1" bind:this={accessHeading}>{t('Session expired')}</h1>
+        <p id="session-expired-description" class="auth-description" role="status">{t(notice)}</p>
+      {:else}
+        <h1 id="sign-in-title">{t(ui?.surface === 'console' ? 'Console sign-in' : 'Infrastructure sign-in')}</h1>
+        <p class="auth-description">{t(ui?.surface === 'admin' ? 'Sign in to manage infrastructure.' : 'Sign in to manage virtual machines.')}</p>
+      {/if}
+      {#if error}<p class="error" role="alert">{t(error, { min: passwordMin, max: passwordMax })}</p>{/if}
+      {#if notice && !sessionExpired}<p class="notice" role="status">{t(notice)}</p>{/if}
+      <label>{t("Username")} <input name="username" bind:value={username} autocomplete="username" required /></label>
+      <label>{t("Password")} <input name="password" type="password" bind:value={password} autocomplete="current-password" required /></label>
+      <button class="primary" type="submit" disabled={busy || !ui}>{t(busy ? 'Signing in…' : 'Sign in')}</button>
+    </form>
   </main>
 {:else}
-  <Workspace surface={ui.surface} {readOnly} {projectUser} {managedAccount} {page} titles={pageTitles} select={selectAndFocusWorkspace} {t} {signOut} {busy} {languagePicker}>
+  <Workspace surface={ui.surface} {readOnly} {projectUser} {managedAccount} {page} titles={pageTitles} select={selectAndFocusWorkspace} {t} {signOut} {busy} {languagePicker} {routeDenied} {deniedView}>
       {#if error}<p class="error" role="alert">{t(error, { min: passwordMin, max: passwordMax })}</p>{/if}
       {#if page === 'instances' || (page === 'launch' && launch.receipt)}
         <PageHeader class={page === 'instances' ? 'instance-heading' : ''}>

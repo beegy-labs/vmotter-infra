@@ -113,8 +113,7 @@ export function createLaunchModel(api, navigate, refresh, workspace) {
     }
   }
 
-  function launch() {
-    if (workspace.busy) return;
+  function prepareLaunch() {
     publicHttpPort = workspace.domainSettings?.http_port ?? 80;
     internalOnly = false;
     dismissReceipt();
@@ -125,12 +124,16 @@ export function createLaunchModel(api, navigate, refresh, workspace) {
     templates = null;
     subnets = [];
     subnetId = '';
-    navigate('launch');
     void loadTemplates();
     void loadLaunchKeys();
     void api('/api/instance-subnets').then(rows => {
       if (workspace.connected && workspace.page === 'launch') subnets = rows;
     }).catch(() => {});
+  }
+
+  function launch() {
+    if (workspace.busy) return;
+    navigate('launch', prepareLaunch);
   }
 
   return {
@@ -156,6 +159,6 @@ export function createLaunchModel(api, navigate, refresh, workspace) {
     set keyId(value) { keyId = value; },
     get canSubmit() { return canSubmit; },
     get receipt() { return receipt; },
-    create, launch, loadLaunchKeys, loadTemplates, resetRequest, dismissReceipt, checkReceipt
+    create, launch, prepareLaunch, loadLaunchKeys, loadTemplates, resetRequest, dismissReceipt, checkReceipt
   };
 }

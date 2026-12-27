@@ -1,7 +1,7 @@
 <script>
   import { workspaceMenus, parentPage } from './admin-navigation.js';
 
-  let { surface, readOnly, projectUser = false, managedAccount = false, page, titles, select, t, signOut, busy, languagePicker, children } = $props();
+  let { surface, readOnly, projectUser = false, managedAccount = false, page, titles, select, t, signOut, busy, languagePicker, routeDenied, deniedView, children } = $props();
   let menus = $derived(workspaceMenus(surface, readOnly, projectUser, managedAccount));
   let current = $derived(parentPage[page] ?? page);
   function findGroup(groups, target) {
@@ -20,7 +20,7 @@
   const labels = { manage: 'Manage', monitor: 'Monitor' };
 
   function visit(target) {
-    if (!target || target === page) return;
+    if (!target || (target === page && !routeDenied)) return;
     remembered[mode] = current;
     select(target);
   }
@@ -32,7 +32,10 @@
   }
 </script>
 
-<div class="workspace-layout">
+{#if routeDenied}
+  {@render deniedView()}
+{:else}
+<div class="workspace-layout" class:profile={page === 'profile'}>
   <a class="admin-skip" href="#workspace-content">{t('Skip to content')}</a>
   <aside class="workspace-sidebar">
     <div class="workspace-brand">
@@ -86,6 +89,7 @@
     </main>
   </div>
 </div>
+{/if}
 
 <style>
   .workspace-layout {
@@ -205,6 +209,11 @@
   .workspace:focus { outline: none; }
   @media (max-width: 960px) {
     .workspace-layout { grid-template-columns: minmax(0, 1fr); }
+    .workspace-layout.profile {
+      grid-template-rows: auto 1fr;
+      --workspace-gutter: clamp(16px, 4.167vw, 32px);
+    }
+    .profile .workspace-sidebar { min-height: 76px; }
     .workspace-sidebar {
       position: static;
       flex-direction: row;

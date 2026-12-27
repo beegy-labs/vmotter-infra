@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canOpenAdminPage, consoleArea, managementPage, parentPage, workspaceMenus } from './admin-navigation.js';
+import { canOpenAdminPage, consoleArea, managementPage, parentPage, workspaceMenus, workspacePage } from './admin-navigation.js';
 
 const pages = groups => groups.flatMap(([, ...items]) => items);
 
@@ -76,4 +76,18 @@ test('resource labels can repeat across modes without sharing routes', () => {
   assert.deepEqual(client.monitor.map(([label]) => label), ['Instances', 'Load balancers']);
   assert.equal(consoleArea('connectivity'), 'manage');
   assert.equal(consoleArea('balancer-traffic'), 'monitor');
+});
+
+
+test('deep links use the active workspace role and retain legacy destinations', () => {
+  const resolve = (query, ...role) => workspacePage(new URLSearchParams(query), ...role);
+  assert.deepEqual(resolve('area=manage&view=launch', 'console', false), { page: 'launch', denied: false });
+  assert.deepEqual(resolve('area=manage&view=instance-detail&instance=vm-1', 'console', false, true), { page: 'instance-detail', denied: false });
+  assert.deepEqual(resolve('area=manage&view=instance-detail', 'console', false), { page: 'instances', denied: false });
+  assert.deepEqual(resolve('area=manage&view=launch', 'console', true, true), { page: 'instance-metrics', denied: true });
+  assert.deepEqual(resolve('area=manage&view=templates', 'admin', true), { page: 'fleet', denied: true });
+  assert.deepEqual(resolve('area=manage&view=templates', 'console', false), { page: 'instances', denied: true });
+  assert.deepEqual(resolve('area=manage&view=worker-group', 'admin', false), { page: 'vks-admin', denied: false });
+  assert.deepEqual(resolve('area=manage&view=worker-group', 'console', true, true, true), { page: 'vks-access', denied: false });
+  assert.deepEqual(resolve('area=monitor&view=pods', 'admin', true), { page: 'fleet-diagnostics', denied: false });
 });

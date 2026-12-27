@@ -151,6 +151,31 @@ export function managementView(page) {
   return managementViews[page] ?? page;
 }
 
+export function workspacePage(params, surface, readOnly, projectUser, managedAccount) {
+  const menus = workspaceMenus(surface, readOnly, projectUser, managedAccount);
+  const fallback = projectUser && readOnly ? 'instance-metrics'
+    : !projectUser && (surface === 'admin' || readOnly) ? 'fleet' : 'instances';
+  const area = params.get('area');
+  if (!area) return { page: fallback, denied: false };
+
+  const view = params.get('view');
+  const consoleAccess = projectUser || surface === 'console' || (surface !== 'admin' && !readOnly);
+  let destination;
+  if (consoleAccess) {
+    const consoleView = view === 'worker-group' && (projectUser || surface === 'console') ? 'vks-access' : view;
+    const parent = parentPage[consoleView] ?? consoleView;
+    if (consoleArea(parent) === area && consoleView !== 'balancer-form') destination = consoleView;
+  }
+  if (!destination && !projectUser && surface !== 'console') {
+    destination = area === 'monitor' ? monitorRoute(params).page
+      : area === 'manage' ? managementPage(view) : null;
+  }
+  if (destination === 'instance-detail' && !params.get('instance')) destination = 'instances';
+  const parent = parentPage[destination] ?? destination;
+  const permitted = menus[area]?.some(([, ...pages]) => pages.includes(parent));
+  return permitted ? { page: destination, denied: false } : { page: fallback, denied: true };
+}
+
 export function hasMonitorRoute(page) {
   return Object.hasOwn(monitorRoutes, page);
 }

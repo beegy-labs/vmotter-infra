@@ -1198,5 +1198,10 @@
   "vks_patch_stage_restore": "スケジューリングを復元中",
   "No matching quota targets.": "該当する上限設定がありません。",
   "No operation recorded.": "操作記録はありません。",
-  "Operation": "操作"
+  "Operation": "操作",
+  "Your session expired. Sign in again.": "セッションの有効期限が切れました。もう一度ログインしてください。",
+  "Session expired": "セッションの有効期限切れ",
+  "Page unavailable": "ページを表示できません",
+  "This page is unavailable for the current account.": "現在のアカウントではこのページを開けません。",
+  "Open dashboard": "ダッシュボードを開く"
 }
