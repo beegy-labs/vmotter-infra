@@ -260,14 +260,14 @@ fn stage_bindings(
     Ok(bindings)
 }
 
-pub(super) fn inventory(config: &Config, region: Option<String>) -> Result<Value> {
+pub(super) fn inventory(config: &Config, region: Option<String>, domains: Value) -> Result<Value> {
     let mut db = crate::storage::connect()?;
     let query = include_str!(concat!(env!("OUT_DIR"), "/site_inventory.sql")).replace(
         "__INSTALLATION_INVENTORY__",
         include_str!(concat!(env!("OUT_DIR"), "/installation_inventory.sql")),
     );
     let mut data: Value = db
-        .query_one(&query, &[&region])?
+        .query_one(&query, &[&region, &domains])?
         .get(0);
     if let Some(pool) = data["external"].as_object_mut() {
         let settings = guest_network::effective_settings(&mut db, config.guest_network.as_ref())?;
@@ -291,6 +291,62 @@ pub(super) fn inventory(config: &Config, region: Option<String>) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an empty PostgreSQL database via VMOTTER_DATABASE_URL"]
+    fn inventory_uses_observed_vm_sizes_and_marks_unmatched_domains() -> Result<()> {
+        crate::storage::initialize()?;
+        let mut db = crate::storage::connect()?;
+        let config: Config =
+            serde_json::from_str(include_str!("../../../../examples/controller.minimal.json"))?;
+        db.batch_execute(
+            "INSERT INTO vmotter.fleet_hosts(worker_name) VALUES ('compute-a');
+             INSERT INTO vmotter.physical_servers(id,name,roles,worker_id)
+             SELECT gen_random_uuid(),'compute-a',ARRAY['compute'],id FROM vmotter.fleet_hosts
+             WHERE worker_name='compute-a';",
+        )?;
+        let id = Uuid::new_v4();
+        db.execute(
+            "INSERT INTO vmotter.jobs(id,request_id,host,name,image,status,result,monitoring_slot,
+                                      private_dns_label,public_dns_label)
+             VALUES (gen_random_uuid(),gen_random_uuid(),'compute-a','mon-a','storage','succeeded',
+                     $1,1,'mon-a','mon-a')",
+            &[&json!({"id":id})],
+        )?;
+        let samples = json!({"compute-a":[
+            {"id":id, "vcpus":4, "memory_mib":8192, "active":true},
+            {"id":Uuid::new_v4(), "vcpus":2, "memory_mib":4096, "active":false}
+        ]});
+        let data = inventory(&config, None, samples.clone())?;
+        let rows = data["servers"][0]["capacity_groups"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r["category"] == "monitoring" && r["vcpus"] == 4));
+        assert!(rows.iter().any(|r| r["category"] == "unclassified" && r["inactive_vcpus"] == 2));
+        assert!(!data.to_string().contains(&id.to_string()));
+        assert_eq!(data["servers"][0]["allocation"]["monitoring"], 1);
+        db.execute(
+            "INSERT INTO vmotter.jobs(id,request_id,host,name,image,status,result,
+                                      private_dns_label,public_dns_label)
+             VALUES (gen_random_uuid(),gen_random_uuid(),'compute-a','other','guest','succeeded',
+                     $1,'other','other')",
+            &[&json!({"id":id})],
+        )?;
+        let ambiguous = inventory(&config, None, samples.clone())?;
+        let rows = ambiguous["servers"][0]["capacity_groups"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["category"], "unclassified");
+        assert_eq!(rows[0]["vcpus"], 6);
+        assert_eq!(rows[0]["count"], 2);
+        let disk = &data["servers"][0]["allocation"]["disk_gib"];
+        assert!(disk.is_number());
+        assert_eq!(&ambiguous["servers"][0]["allocation"]["disk_gib"], disk);
+        db.execute("UPDATE vmotter.jobs SET data_disk_gib=data_disk_gib+1 WHERE name='other'", &[])?;
+        let conflict = inventory(&config, None, samples)?;
+        assert!(conflict["servers"][0]["allocation"]["disk_gib"].is_null());
+        let old = inventory(&config, None, json!({}))?;
+        assert!(old["servers"][0]["capacity_groups"].is_null());
+        Ok(())
+    }
 
     #[test]
     fn validate_site_examples_and_physical_identity() {

@@ -3,6 +3,8 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs;
 
+const HOST_MEMORY_RESERVE_MIB: u32 = 2048;
+
 pub const MIN_CPU_ALLOCATION_PERCENT: u16 = 100;
 pub const MAX_CPU_ALLOCATION_PERCENT: u16 = 200;
 pub const DEFAULT_CPU_ALLOCATION_PERCENT: u16 = MIN_CPU_ALLOCATION_PERCENT;
@@ -65,7 +67,18 @@ impl VmSize {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct DomainAllocation {
+    id: uuid::Uuid,
+    vcpus: u32,
+    memory_mib: u32,
+    active: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Capacity {
+    // Sent across the internal worker link only. Old workers omit this snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domains: Option<Vec<DomainAllocation>>,
     pub total_vcpus: u32,
     pub usable_logical_cpus: u32,
     pub allocatable_vcpus: u32,
@@ -79,11 +92,12 @@ pub struct Capacity {
 impl Capacity {
     pub fn with_cpu_allocation_percent(&self, percent: u16) -> Result<Self> {
         let allocatable_vcpus = allocatable_cpu_budget(self.usable_logical_cpus, percent)?;
-        let available_vcpus = allocatable_vcpus.saturating_sub(self.allocated_vcpus);
+        let (available_vcpus, available_instance_vcpus) =
+            remaining_cpu(self.usable_logical_cpus, allocatable_vcpus, self.allocated_vcpus);
         Ok(Self {
             allocatable_vcpus,
             available_vcpus,
-            available_instance_vcpus: available_vcpus.min(self.usable_logical_cpus),
+            available_instance_vcpus,
             ..self.clone()
         })
     }
@@ -112,6 +126,12 @@ fn cpu_budget(total_vcpus: u32, percent: u16) -> Result<(u32, u32)> {
     Ok((host_usable, allocatable_cpu_budget(host_usable, percent)?))
 }
 
+// Oversubscription increases fleet capacity, never the size of one guest.
+fn remaining_cpu(usable: u32, budget: u32, allocated: u32) -> (u32, u32) {
+    let available = budget.saturating_sub(allocated);
+    (available, available.min(usable))
+}
+
 fn allocatable_cpu_budget(usable: u32, percent: u16) -> Result<u32> {
     validate_cpu_allocation_percent(percent)?;
     Ok(u32::try_from(u64::from(usable) * u64::from(percent) / 100)?)
@@ -124,38 +144,52 @@ pub fn capacity_with_cpu_allocation(cpu_allocation_percent: u16) -> Result<Capac
     let memory = fs::read_to_string("/proc/meminfo")?;
     let total_memory_mib = u32::try_from(field(&memory, "MemTotal")? / 1024)?;
     let available_memory_mib = u32::try_from(field(&memory, "MemAvailable")? / 1024)?;
+    let mut domains = Vec::new();
     let mut allocated_vcpus: u32 = 0;
-    let mut reserved_memory_mib: u32 = 2048;
+    let mut reserved_memory_mib = HOST_MEMORY_RESERVE_MIB;
     let active = virsh(&["list", "--uuid"])?;
     let active: std::collections::HashSet<_> = active.split_whitespace().collect();
     for domain in virsh(&["list", "--all", "--uuid"])?.split_whitespace() {
         let info = virsh(&["dominfo", domain])?;
-        allocated_vcpus = allocated_vcpus.saturating_add(u32::try_from(field(&info, "CPU(s)")?)?);
-        if active.contains(domain) {
-            // Round up so guest allocations never release fractional MiB.
-            let maximum_memory = field(&info, "Max memory")?.div_ceil(1024);
-            reserved_memory_mib =
-                reserved_memory_mib.saturating_add(u32::try_from(maximum_memory)?);
+        let allocation = DomainAllocation {
+            id: domain.parse()?,
+            vcpus: field(&info, "CPU(s)")?.try_into()?,
+            memory_mib: field(&info, "Max memory")?.div_ceil(1024).try_into()?,
+            active: active.contains(domain),
+        };
+        allocated_vcpus = allocated_vcpus.saturating_add(allocation.vcpus);
+        if allocation.active {
+            reserved_memory_mib = reserved_memory_mib.saturating_add(allocation.memory_mib);
         }
+        domains.push(allocation);
     }
-    let available_vcpus = allocatable_vcpus.saturating_sub(allocated_vcpus);
+    let (available_vcpus, available_instance_vcpus) =
+        remaining_cpu(host_usable_vcpus, allocatable_vcpus, allocated_vcpus);
     Ok(Capacity {
+        domains: Some(domains),
         total_vcpus,
         usable_logical_cpus: host_usable_vcpus,
         allocatable_vcpus,
         allocated_vcpus,
-        available_instance_vcpus: available_vcpus.min(host_usable_vcpus),
+        available_instance_vcpus,
         total_memory_mib,
         available_vcpus,
         available_memory_mib: total_memory_mib
             .saturating_sub(reserved_memory_mib)
-            .min(available_memory_mib.saturating_sub(2048)),
+            .min(available_memory_mib.saturating_sub(HOST_MEMORY_RESERVE_MIB)),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remaining_cpu_respects_host_and_single_guest_limits() {
+        assert_eq!(remaining_cpu(15, 22, 2), (20, 15));
+        assert_eq!(remaining_cpu(15, 22, 14), (8, 8));
+        assert_eq!(remaining_cpu(15, 15, 18), (0, 0));
+    }
 
     #[test]
     fn applies_cpu_allocation_after_the_host_reserve() {

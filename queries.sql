@@ -3890,18 +3890,52 @@ WITH machines AS (
 __INSTALLATION_INVENTORY__
     ) inventory
     WHERE $1::text IS NULL OR coalesce(region_id::text,'unassigned')=$1
-), allocations AS (
-    SELECT j.host,count(*) FILTER (WHERE j.worker_release_id IS NULL AND j.monitoring_slot IS NULL) AS instances,
-           count(*) FILTER (WHERE j.worker_release_id IS NOT NULL) AS workers,
-           count(*) FILTER (WHERE j.monitoring_slot IS NOT NULL) AS monitoring,
-           sum(j.root_disk_gib::bigint+j.data_disk_gib) AS disk_gib
+), active_jobs AS (
+    SELECT j.host, j.result->>'id' AS vm_id, j.root_disk_gib::bigint+j.data_disk_gib AS disk_gib,
+           CASE WHEN master.job_id IS NOT NULL THEN 'control'
+                WHEN j.managed_vks_worker_id IS NOT NULL THEN 'managed'
+                WHEN j.worker_group_id IS NOT NULL OR j.worker_release_id IS NOT NULL THEN 'shared'
+                WHEN j.monitoring_slot IS NOT NULL THEN 'monitoring'
+                WHEN j.internal_only THEN 'unclassified'
+                ELSE 'instance' END AS category
     FROM vmotter.jobs j
-    WHERE j.status='succeeded' AND j.deletion_state IS DISTINCT FROM 'deleted' AND j.result->>'id' IS NOT NULL
-    GROUP BY j.host
+    JOIN machines m ON m.worker_name=j.host
+    LEFT JOIN vmotter.vks_internal_master_vms master ON master.job_id=j.id
+    WHERE j.status='succeeded' AND j.deletion_state IS DISTINCT FROM 'deleted'
+      AND j.result->>'id' IS NOT NULL
+), identities AS (
+    -- A VM with ambiguous ownership must count only once in the host snapshot.
+    SELECT host,vm_id,
+           CASE WHEN count(*)=1 THEN min(category) END AS category,
+           CASE WHEN min(disk_gib)=max(disk_gib) THEN min(disk_gib) END AS disk_gib
+    FROM active_jobs GROUP BY host,vm_id
+), observed_domains AS (
+    SELECT m.worker_name AS host, d.*,
+           CASE WHEN cp.machine_id IS NOT NULL THEN 'control'
+                ELSE coalesce(j.category,'unclassified') END AS category
+    FROM machines m
+    CROSS JOIN LATERAL jsonb_to_recordset($2::jsonb -> m.worker_name)
+        d(id uuid, vcpus integer, memory_mib integer, active boolean)
+    LEFT JOIN vmotter.vks_control_plane_hosts cp ON cp.machine_id=d.id
+    LEFT JOIN identities j ON j.host=m.worker_name AND j.vm_id=d.id::text
+), domain_groups AS (
+    SELECT host, category, count(*) AS count, sum(vcpus) AS vcpus,
+           sum(memory_mib) AS memory_mib, sum(vcpus) FILTER (WHERE NOT active) AS inactive_vcpus
+    FROM observed_domains GROUP BY host,category
+), breakdown AS (
+    SELECT host, jsonb_agg(to_jsonb(g)-'host') AS groups FROM domain_groups g GROUP BY host
+), allocations AS (
+    SELECT host,count(*) FILTER (WHERE category='instance') AS instances,
+           count(*) FILTER (WHERE category IN ('managed','shared')) AS workers,
+           count(*) FILTER (WHERE category='monitoring') AS monitoring,
+           CASE WHEN bool_and(disk_gib IS NOT NULL) THEN sum(disk_gib) END AS disk_gib
+    FROM identities GROUP BY host
 )
 SELECT jsonb_build_object(
-    'servers',coalesce((SELECT jsonb_agg(to_jsonb(m)||jsonb_build_object('allocation',a) ORDER BY m.name)
-        FROM machines m LEFT JOIN allocations a ON a.host=m.worker_name),'[]'::jsonb),
+    'servers',coalesce((SELECT jsonb_agg(to_jsonb(m)||jsonb_build_object('allocation',a,'capacity_groups',
+            CASE WHEN $2::jsonb ? m.worker_name THEN coalesce(b.groups,'[]'::jsonb) END) ORDER BY m.name)
+        FROM machines m LEFT JOIN allocations a ON a.host=m.worker_name
+        LEFT JOIN breakdown b ON b.host=m.worker_name),'[]'::jsonb),
     'external',(SELECT jsonb_build_object('vpc',v.name,'subnet',s.name,'prefix',s.prefix::text,'zone',z.name,'region',r.name)
         FROM vmotter.subnets s JOIN vmotter.vpcs v ON v.id=s.vpc_id
         JOIN vmotter.network_zones z ON z.id=s.zone_id JOIN vmotter.network_regions r ON r.id=s.region_id

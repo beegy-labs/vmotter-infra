@@ -31,12 +31,31 @@ pub(super) struct Fleet {
 
 #[derive(Default)]
 struct HostStatus {
+    // Only the inventory join needs individual domain identities.
+    domains: Option<Value>,
     capacity: Option<super::Capacity>,
     observed_at: Option<u64>,
     failed_at: Option<u64>,
 }
 
+#[derive(Serialize)]
+struct HostObservation {
+    state: &'static str,
+    observed_at: Option<u64>,
+    failed_at: Option<u64>,
+    capacity: Option<super::Capacity>,
+}
+
 impl HostStatus {
+    fn from_sample(
+        mut capacity: Option<super::Capacity>,
+        observed_at: Option<u64>,
+        failed_at: Option<u64>,
+    ) -> Self {
+        let domains = capacity.as_mut().and_then(|c| c.domains.take()).map(|rows| json!(rows));
+        Self { domains, capacity, observed_at, failed_at }
+    }
+
     fn state(&self) -> &'static str {
         if self.failed_at.is_some() {
             return "failed";
@@ -48,21 +67,37 @@ impl HostStatus {
         }
     }
 
-    fn json(&self, detail: bool) -> Value {
-        json!({
-            "state": self.state(), "observed_at": self.observed_at, "failed_at": self.failed_at,
-            "capacity": if detail { self.capacity.as_ref() } else { None },
-        })
+    fn observation(&self, detail: bool) -> HostObservation {
+        HostObservation {
+            state: self.state(),
+            observed_at: self.observed_at,
+            failed_at: self.failed_at,
+            capacity: if detail { self.capacity.clone() } else { None },
+        }
     }
 }
 
 impl Fleet {
     pub(super) fn host_observation(&self, name: &str, detail: bool) -> Value {
         let hosts = self.hosts.read().expect("read host snapshot");
-        hosts.get(name).map_or_else(
-            || HostStatus::default().json(detail),
-            |status| status.json(detail),
-        )
+        json!(hosts.get(name).unwrap_or(&HostStatus::default()).observation(detail))
+    }
+
+    // One read lock keeps the region counters, totals and VM breakdown consistent.
+    fn site_snapshot(&self, workers: &[String]) -> (BTreeMap<String, HostObservation>, Value) {
+        let hosts = self.hosts.read().expect("read host snapshot");
+        let empty = HostStatus::default();
+        let mut observations = BTreeMap::new();
+        let mut domains = json!({});
+        for name in workers {
+            let host = hosts.get(name).unwrap_or(&empty);
+            let observation = host.observation(true);
+            if observation.state == "current" && let Some(rows) = &host.domains {
+                domains[name] = rows.clone();
+            }
+            observations.insert(name.clone(), observation);
+        }
+        (observations, domains)
     }
 
     pub(super) fn capacity_snapshot(
@@ -216,11 +251,7 @@ pub(super) async fn collect_hosts(app: App) {
                 let mut hosts = app.fleet.hosts.write().expect("write host snapshot");
                 let status = hosts.entry(probe.name).or_default();
                 if let Some(capacity) = probe.capacity {
-                    *status = HostStatus {
-                        capacity: Some(capacity),
-                        observed_at: Some(epoch_seconds_or_zero()),
-                        failed_at: None,
-                    };
+                    *status = HostStatus::from_sample(Some(capacity), Some(epoch_seconds_or_zero()), None);
                 } else {
                     status.failed_at = Some(epoch_seconds_or_zero());
                 }
@@ -492,11 +523,7 @@ pub(super) async fn mirror(app: App) {
                         .expect("write host snapshot")
                         .insert(
                             update.source,
-                            HostStatus {
-                                capacity,
-                                observed_at: update.observed_at,
-                                failed_at: update.failed_at,
-                            },
+                            HostStatus::from_sample(capacity, update.observed_at, update.failed_at),
                         );
                 }
                 "storage" => {
@@ -1009,8 +1036,9 @@ pub(super) async fn summary(
     .ok();
     let site_config = app.config.clone();
     let site_region = scope.region.clone();
+    let (observations, domains) = app.fleet.site_snapshot(&workers);
     let site_inventory =
-        tokio::task::spawn_blocking(move || super::site::inventory(&site_config, site_region))
+        tokio::task::spawn_blocking(move || super::site::inventory(&site_config, site_region, domains))
             .await
             .map_err(internal)?;
     let mut inventory = match site_inventory {
@@ -1022,30 +1050,23 @@ pub(super) async fn summary(
     };
     if let Some(machines) = inventory["servers"].as_array_mut() {
         for machine in machines {
-            if let Some(worker) = machine["worker_name"]
-                .as_str()
-                .filter(|name| app.config.workers.contains_key(*name))
-            {
-                let observation = app.fleet.host_observation(worker, true);
-                machine["observation"] = observation;
+            if let Some(observation) = machine["worker_name"].as_str().and_then(|id| observations.get(id)) {
+                machine["observation"] = json!(observation);
             }
         }
     }
-    let host_states = app.fleet.host_states();
     let mut regions = std::mem::take(&mut registry.regions);
     let filter = scope.region.as_deref();
     let mut issues = BTreeMap::new();
     for worker in &workers {
         let region = registry.host_region(worker);
         let counts = regions.get_mut(region).expect("registered region");
-        let (health, observed) = host_states
-            .get(worker)
-            .copied()
-            .unwrap_or(("collecting", None));
+        let observation = &observations[worker];
+        let health = observation.state;
         counts.configured_hosts += 1;
         *counts.host_health.entry(health).or_default() += 1;
         counts.reachable_hosts += usize::from(health == "current");
-        counts.latest_host_observation = counts.latest_host_observation.max(observed);
+        counts.latest_host_observation = counts.latest_host_observation.max(observation.observed_at);
         if matches!(health, "failed" | "stale") && filter.is_none_or(|id| id == region) {
             issues.insert(
                 worker.as_str(),
@@ -1485,6 +1506,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guest_identities_stay_in_private_samples() {
+        let mut sample = json!({
+            "total_vcpus":16, "usable_logical_cpus":15, "allocatable_vcpus":22,
+            "allocated_vcpus":2, "available_instance_vcpus":15, "available_vcpus":20,
+            "total_memory_mib":65536, "available_memory_mib":59000
+        });
+        let legacy: super::super::Capacity = serde_json::from_value(sample.clone()).unwrap();
+        assert!(legacy.domains.is_none());
+        sample["domains"] = json!([{
+            "id":uuid::Uuid::new_v4(), "vcpus":2, "memory_mib":4096, "active":true
+        }]);
+        let fleet = Fleet::default();
+        let status = HostStatus::from_sample(
+            Some(serde_json::from_value(sample.clone()).unwrap()),
+            Some(epoch_seconds_or_zero()),
+            None,
+        );
+        fleet.hosts.write().unwrap().insert("host".into(), status);
+        let names = ["host".into(), "missing".into()];
+        let (public, private) = fleet.site_snapshot(&names);
+        assert_eq!(public["missing"].state, "collecting");
+        assert_eq!(private["host"], sample["domains"]);
+        assert_eq!(json!(public["host"])["capacity"]["allocated_vcpus"], 2);
+        assert!(json!(public["host"])["capacity"].get("domains").is_none());
+        fleet.hosts.write().unwrap().get_mut("host").unwrap().failed_at = Some(1);
+        let (failed, domains) = fleet.site_snapshot(&names);
+        assert_eq!(failed["host"].state, "failed");
+        assert!(domains.get("host").is_none());
+        assert_eq!(public["host"].state, "current");
+    }
+
+    #[test]
     fn fleet_page_size_preserves_default_and_limits_allowed_options() {
         let default: ListQuery = serde_json::from_value(json!({})).unwrap();
         assert_eq!(default.page_size().unwrap(), 25);
@@ -1533,7 +1586,7 @@ mod tests {
                 HostStatus {
                     observed_at,
                     failed_at,
-                    capacity: None,
+                    ..Default::default()
                 },
             );
         }
