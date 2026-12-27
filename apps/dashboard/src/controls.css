@@ -11,6 +11,23 @@ label { display: grid; gap: .4rem; font-size: .86rem; font-weight: 650; word-bre
 input, select, textarea, button { min-height: 2.55rem; border: 1px solid var(--control-border); border-radius: .45rem; padding: .45rem .7rem; background: #fff; color: inherit; font: inherit; }
 input, select, textarea { width: 100%; min-width: 0; }
 
+
+.workspace-layout :is(.workspace-bar, .instance-heading, .instance-list .list-toolbar, .instance-list .action-list, .instance-list-footer) :is(input, select, button) {
+  min-height: var(--control-height);
+  border-radius: var(--control-radius);
+}
+.workspace-bar .language-picker { position: relative; }
+.workspace-bar .language-picker > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.workspace-bar .language-picker select { width: 110px; }
+.workspace-bar button { min-width: 81px; white-space: normal; }
+.workspace-layout :is(.workspace-bar, .instance-heading, .instance-list) button { font-weight: 600; }
+
 /* Shared filter rows fit both panel headers and full-width toolbars. */
 .filter-row {
   display: flex;

@@ -1,8 +1,8 @@
 <script>
-  let { children } = $props();
+  let { children, class: className = '' } = $props();
 </script>
 
-<header class="page-title">
+<header class="page-title {className}">
   {@render children()}
 </header>
 
@@ -13,7 +13,7 @@
     justify-content: space-between;
     gap: .75rem 1rem;
     flex-wrap: wrap;
-    margin-bottom: 1rem;
+    margin-bottom: var(--page-header-gap, 1rem);
   }
   header :global(h1) {
     font-size: clamp(1.45rem, 2.2vw, 1.875rem);

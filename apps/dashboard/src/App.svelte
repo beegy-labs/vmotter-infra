@@ -1,8 +1,9 @@
 <script>
+  import ListPagination from './shared/ui/ListPagination.svelte';
   import MetricStrip from './shared/ui/MetricStrip.svelte';
   import PageHeader from './shared/ui/PageHeader.svelte';
   import InstanceDetails from './features/compute/InstanceDetails.svelte';
-  import { instanceState, launchProgress } from './features/compute/instance-state.js';
+  import { READY_STATE, countInstanceStates, filterInstances, isProvisioning, launchProgress } from './features/compute/instance-state.js';
   import InstanceTable from './features/compute/InstanceTable.svelte';
   import BalancerForm from './features/networking/BalancerForm.svelte';
   import BalancerTraffic from './features/networking/BalancerTraffic.svelte';
@@ -84,6 +85,8 @@
   let balancerGuests = $state([]);
   let instanceSearch = $state('');
   let instanceStatus = $state('');
+  const instancePageSize = 25;
+  let instancePage = $state(0);
   let networkInstanceId = $state(null);
   let standalone = $derived(instances.filter(vm => vm.status !== 'failed' && !vm.worker_release_id && !vm.worker_group_id));
   let taskSearch = $state('');
@@ -139,23 +142,37 @@
   let metricId = $state('');
   let metricVMs = $derived(standalone.filter(vm => vm.result?.id && !vm.deletion_state));
   let chosenMetricVM = $derived(metricVMs.find(vm => vm.id === metricId) ?? metricVMs[0]);
-  let taskStatuses = $derived([...new Set(jobs.map(instanceState))].sort());
-  let filteredTasks = $derived(jobs.filter(job => {
-    const query = taskSearch.trim().toLowerCase();
-    return (!taskStatus || instanceState(job) === taskStatus)
-      && [job.name, job.host, job.image].some(value => value?.toLowerCase().includes(query));
-  }));
-  let readyCount = $derived(standalone.filter((job) => instanceState(job) === 'Ready').length);
-  let provisioningCount = $derived(standalone.filter((job) => ['Queued', 'Provisioning'].includes(instanceState(job))).length);
+  const taskCounts = $derived(countInstanceStates(jobs));
+  const taskStatuses = $derived([...taskCounts.keys()].sort());
+  const filteredTasks = $derived(filterInstances(jobs, taskSearch, taskStatus,
+    job => [job.name, job.host, job.image]));
+  const instanceCounts = $derived(countInstanceStates(standalone));
+  const provisioningCount = $derived([...instanceCounts].reduce(
+    (total, [state, count]) => total + (isProvisioning(state) ? count : 0), 0));
   let networkInstance = $derived(standalone.find((job) => job.id === networkInstanceId));
   let images = $derived([...new Set(workers.flatMap((worker) => worker.images))].sort());
-  let instanceStatuses = $derived([...new Set([...standalone.map(instanceState), ...(instanceStatus ? [instanceStatus] : [])])]);
-  let visibleInstances = $derived(standalone.filter((instance) => {
-    const query = instanceSearch.trim().toLowerCase();
-    return (!instanceStatus || instanceState(instance) === instanceStatus) &&
-      [instance.name, instance.private_ip, instance.dns_name, instance.public_dns_name, instance.public_hostname, instance.result?.id]
-        .some((value) => value?.toLowerCase().includes(query));
-  }));
+  const instanceStatuses = $derived.by(() => {
+    const statuses = [...instanceCounts.keys()];
+    if (instanceStatus && !instanceCounts.has(instanceStatus)) statuses.push(instanceStatus);
+    return statuses;
+  });
+  const visibleInstances = $derived(filterInstances(standalone, instanceSearch, instanceStatus,
+    vm => [vm.name, vm.private_ip, vm.dns_name, vm.public_dns_name, vm.public_hostname, vm.result?.id]));
+  const lastInstancePage = $derived(Math.max(0, Math.ceil(visibleInstances.length / instancePageSize) - 1));
+  const instanceOffset = $derived(Math.min(instancePage, lastInstancePage) * instancePageSize);
+  const instancePageRows = $derived(visibleInstances.slice(instanceOffset, instanceOffset + instancePageSize));
+
+  $effect(() => {
+    // A refresh can remove the last page while it is open.
+    if (instancePage > lastInstancePage) instancePage = lastInstancePage;
+  });
+
+  function setInstanceFilters(search, status) {
+    instanceSearch = search;
+    instanceStatus = status;
+    instancePage = 0;
+  }
+
   let eligibleGuests = $derived(networkTargets.filter((job) => !job.deletion_state && job.private_ip && job.result?.id));
 
   function showDetails(job) {
@@ -206,6 +223,7 @@
 
   async function loadDashboard() {
     const session = await api('/api/session');
+    instancePage = 0;
     role = session.role;
     accountReadOnly = !!session.read_only;
     managedAccount = !!session.managed;
@@ -460,6 +478,12 @@
     if (destination === 'domains') void loadDomains();
     if (destination === 'access') void openEdge();
     if (destination === 'jobs') void refresh();
+  }
+
+  async function selectAndFocusWorkspace(destination) {
+    selectWorkspacePage(destination);
+    await tick();
+    document.getElementById('workspace-content')?.focus({ preventScroll: true });
   }
 
   function selectWorkspacePage(destination) {
@@ -729,15 +753,18 @@
     </section>
   </main>
 {:else}
-  <Workspace surface={ui.surface} {readOnly} {projectUser} {managedAccount} {page} titles={pageTitles} select={selectWorkspacePage} {t} {signOut} {busy} {languagePicker}>
+  <Workspace surface={ui.surface} {readOnly} {projectUser} {managedAccount} {page} titles={pageTitles} select={selectAndFocusWorkspace} {t} {signOut} {busy} {languagePicker}>
       {#if error}<p class="error" role="alert">{t(error, { min: passwordMin, max: passwordMax })}</p>{/if}
       {#if page === 'instances' || (page === 'launch' && launch.receipt)}
-        <PageHeader>
+        <PageHeader class={page === 'instances' ? 'instance-heading' : ''}>
           {#if page === 'launch'}
             <h1>{t('Provisioning')} · {launch.receipt.name}</h1>
             <button type="button" class="secondary" onclick={() => navigate('instances')}>{t('Back to instances')}</button>
           {:else}
-            <h1>{t('Instances')}</h1>
+            <div>
+              <h1>{t('Instances')}</h1>
+              <p class="muted">{t('Manage virtual machines and their access.')}</p>
+            </div>
             <button type="button" class="primary" disabled={busy} onclick={launch.launch}>{t("Launch instance")}</button>
           {/if}
         </PageHeader>
@@ -772,21 +799,39 @@
           </section>
         {/if}
         {#if page === 'instances'}
-          <MetricStrip>
+          <MetricStrip roomy>
             <div><dt>{t('All instances')}</dt><dd>{standalone.length}</dd></div>
-            <div><dt>{t('Ready')}</dt><dd>{readyCount}</dd></div>
-            <div><dt>{t('Provisioning')}</dt><dd>{provisioningCount}</dd></div>
+            <div><dt>{t('Ready')}</dt><dd class="instance-ready">{instanceCounts.get(READY_STATE) ?? 0}</dd></div>
+            <div><dt>{t('Provisioning')}</dt><dd class="instance-pending">{provisioningCount}</dd></div>
           </MetricStrip>
-          <section class="panel" aria-label={t('All instances')}>
+          <p class="visually-hidden" role="status">{refreshing ? t('Loading…') : ''}</p>
+          <section class="panel instance-list" aria-label={t('All instances')} aria-busy={refreshing}>
             <div class="list-toolbar">
-              <input class="instance-search" type="search" aria-label={t('Search instances')} placeholder={t('Search by name or address')} bind:value={instanceSearch} />
-              <select aria-label={t('Filter by status')} bind:value={instanceStatus}>
+              <div class="instance-search">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="10" cy="10" r="6.5" /><path d="m15 15 5 5" />
+                </svg>
+                <input type="search" aria-label={t('Search instances')} placeholder={t('Search by name or address')} bind:value={() => instanceSearch, value => setInstanceFilters(value, instanceStatus)} />
+              </div>
+              <select aria-label={t('Filter by status')} bind:value={() => instanceStatus, value => setInstanceFilters(instanceSearch, value)}>
                 <option value="">{t('All statuses')}</option>
                 {#each instanceStatuses as status (status)}<option value={status}>{t(status)}</option>{/each}
               </select>
               <button type="button" class="secondary" onclick={() => refresh(true)} disabled={refreshing}>{t('Refresh')}</button>
             </div>
-            <InstanceTable rows={visibleInstances} manage {t} {adminSurface} {showDetails} {askDelete} {retry} {busy} {standalone} bind:instanceSearch bind:instanceStatus />
+            <InstanceTable rows={instancePageRows} manage {t} {adminSurface} {showDetails} {askDelete} {retry} {busy} {standalone}
+              clearFilters={() => setInstanceFilters('', '')} />
+            <footer class="instance-list-footer">
+              {#if lastInstancePage > 0}
+                <ListPagination {t} inFooter first={instanceOffset + 1} last={instanceOffset + instancePageRows.length}
+                  total={visibleInstances.length} busy={refreshing}
+                  previous={instancePage > 0 ? () => { instancePage -= 1; } : undefined}
+                  next={instancePage < lastInstancePage ? () => { instancePage += 1; } : undefined} />
+              {:else}
+                <span role="status">{t('All instances')} · {#if visibleInstances.length !== standalone.length}{visibleInstances.length} / {/if}{standalone.length}</span>
+              {/if}
+              <button type="button" class="quiet" onclick={() => selectAndFocusWorkspace('instance-metrics')}>{t('Instance metrics')}</button>
+            </footer>
           </section>
         {/if}
       {:else if page === 'instance-metrics' && computing}
@@ -890,14 +935,14 @@
             <label>{t('Search tasks')}<input type="search" bind:value={taskSearch} /></label>
             <label>{t('Status')}<select bind:value={taskStatus}>
               <option value="">{t('All')}</option>
-              {#each taskStatuses as status (status)}<option value={status}>{t(status)} · {jobs.filter(job => instanceState(job) === status).length}</option>{/each}
+              {#each taskStatuses as status (status)}<option value={status}>{t(status)} · {taskCounts.get(status)}</option>{/each}
             </select></label>
             <small>{filteredTasks.length} / {jobs.length}</small>
           </div>
           {#if jobs.length && !filteredTasks.length}
             <p class="empty muted">{t('No matching resources')}</p>
           {:else}
-            <InstanceTable rows={filteredTasks} manage={false} {t} {adminSurface} {showDetails} {askDelete} {retry} {busy} {standalone} bind:instanceSearch bind:instanceStatus />
+            <InstanceTable rows={filteredTasks} manage={false} {t} {adminSurface} {showDetails} {askDelete} {retry} {busy} />
           {/if}
         </section>
       {:else if page === 'nodes'}

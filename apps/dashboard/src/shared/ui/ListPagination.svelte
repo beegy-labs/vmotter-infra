@@ -1,8 +1,8 @@
 <script>
-  let { t, first, last, total, previous, next, busy = false, size, sizes, resize } = $props();
+  let { t, first, last, total, previous, next, busy = false, size, sizes, resize, inFooter = false } = $props();
 </script>
 
-<div class="pagination">
+<div class="pagination" class:in-footer={inFooter}>
   {#if sizes}
     <label>
       {t('Rows per page')}
@@ -18,6 +18,7 @@
 
 <style>
   .pagination { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .6rem; padding: .75rem 1rem; border-top: 1px solid var(--line); }
+  .in-footer { justify-content: flex-start; padding: 0; border: 0; }
   label { display: flex; align-items: center; gap: .5rem; }
   span { font-variant-numeric: tabular-nums; }
 </style>

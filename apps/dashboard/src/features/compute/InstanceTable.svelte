@@ -1,6 +1,6 @@
 <script>
-  let { rows, manage, t, adminSurface, showDetails, askDelete, retry, busy, standalone, instanceSearch = $bindable(), instanceStatus = $bindable() } = $props();
-  import { instanceState } from './instance-state.js';
+  let { rows, manage, t, adminSurface, showDetails, askDelete, retry, busy, standalone, clearFilters } = $props();
+  import { READY_STATE, instanceState, isProvisioning } from './instance-state.js';
   const nameCounts = $derived(standalone.reduce((counts, job) => {
     counts.set(job.name, (counts.get(job.name) ?? 0) + 1);
     return counts;
@@ -41,7 +41,8 @@
               {/if}
             </td>
             <td class="instance-state" role="cell">
-              <span class="pill status-pill" class:green={state === 'Ready'}
+              <span class="pill status-pill" class:green={state === READY_STATE}
+                class:pending={manage && isProvisioning(state)}
                 class:failed={['Failed', 'Deletion failed', 'Policy application failed', 'Public SSH listener is not configured on the Edge.'].includes(state)}>
                 {t(state)}
               </span>
@@ -55,6 +56,9 @@
             </td>
             <td class="instance-actions" role="cell">
               <div class="action-list">
+                {#if manage}
+                  <button class="quiet instance-details-action" type="button" onclick={() => showDetails(job)}>{t('Details')}</button>
+                {/if}
                 {#if manage && job.result?.id && (!job.deletion_state || job.deletion_state === 'failed')}
                   <button class="quiet danger-text" type="button" onclick={() => askDelete(job)} disabled={busy}>{t(job.deletion_state === 'failed' ? 'Retry deletion' : 'Delete')}</button>
                 {/if}
@@ -70,7 +74,7 @@
   <div class="empty-list">
     <p>{t(manage ? (standalone.length ? 'No instances match this view.' : 'No instances yet.') : 'No provisioning tasks yet.')}</p>
     {#if manage && standalone.length}
-      <button type="button" class="secondary" onclick={() => { instanceSearch = ''; instanceStatus = ''; }}>{t('Clear filters')}</button>
+      <button type="button" class="secondary" onclick={clearFilters}>{t('Clear filters')}</button>
     {/if}
   </div>
 {/if}

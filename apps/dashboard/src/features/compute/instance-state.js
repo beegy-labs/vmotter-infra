@@ -1,4 +1,5 @@
-const statuses = { queued: 'Queued', running: 'Provisioning', succeeded: 'Ready', failed: 'Failed' };
+export const READY_STATE = 'Ready';
+const statuses = { queued: 'Queued', running: 'Provisioning', succeeded: READY_STATE, failed: 'Failed' };
 
 export function launchProgress(job) {
   if (!job || job.status !== 'succeeded') return 'Waiting for the VM to be created.';
@@ -13,9 +14,30 @@ export function instanceState(job) {
   if (job.deletion_state === 'failed') return 'Deletion failed';
   if (job.deletion_state) return 'Deleting';
   if (job.status === 'succeeded') {
-    if (launchProgress(job)) return 'Provisioning';
+    if (launchProgress(job)) return statuses.running;
     if (job.ssh_tls_state === 'failed') return 'Policy application failed';
     if (job.ssh_tls_state === 'not_configured') return 'Public SSH listener is not configured on the Edge.';
   }
   return statuses[job.status] ?? job.status;
+}
+
+export function isProvisioning(state) {
+  return state === statuses.queued || state === statuses.running;
+}
+
+export function countInstanceStates(rows) {
+  const counts = new Map();
+  for (const row of rows) {
+    const state = instanceState(row);
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function filterInstances(rows, search, status, fields) {
+  const query = search.trim().toLowerCase();
+  return rows.filter(row =>
+    (!status || instanceState(row) === status) &&
+    fields(row).some(value => value?.toLowerCase().includes(query))
+  );
 }

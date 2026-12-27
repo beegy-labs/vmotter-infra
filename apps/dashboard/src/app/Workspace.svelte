@@ -1,67 +1,79 @@
 <script>
-  import { tick } from 'svelte';
   import { workspaceMenus, parentPage } from './admin-navigation.js';
 
   let { surface, readOnly, projectUser = false, managedAccount = false, page, titles, select, t, signOut, busy, languagePicker, children } = $props();
   let menus = $derived(workspaceMenus(surface, readOnly, projectUser, managedAccount));
   let current = $derived(parentPage[page] ?? page);
-  let mode = $derived(menus.monitor.some(([, ...items]) => items.includes(current)) ? 'monitor' : 'manage');
+  function findGroup(groups, target) {
+    return groups.find(([, ...items]) => items.includes(target));
+  }
+
+  let mode = $derived(findGroup(menus.monitor, current) ? 'monitor' : 'manage');
+  let modes = $derived(Object.keys(menus).filter(key => menus[key].length));
   let groups = $derived(menus[mode] ?? []);
-  let group = $derived(groups.find(([, ...items]) => items.includes(current)));
+  let group = $derived(findGroup(groups, current));
   let remembered = {};
-  let main = $state();
+  let product = $derived(surface === 'admin' ? 'Infra / Admin'
+    : surface === 'console' ? 'Infra / Console' : 'Infra');
+  let accountRole = $derived(projectUser || readOnly ? 'User' : 'Administrator');
+  const menuNumber = index => String(index + 1).padStart(2, '0');
   const labels = { manage: 'Manage', monitor: 'Monitor' };
 
-  async function visit(target) {
+  function visit(target) {
     if (!target || target === page) return;
     remembered[mode] = current;
     select(target);
-    await tick();
-    main?.focus({ preventScroll: true });
   }
 
   function switchMode(next) {
     if (mode === next) return;
     const previous = remembered[next];
-    visit(menus[next].some(([, ...items]) => items.includes(previous)) ? previous : menus[next][0][1]);
+    visit(findGroup(menus[next], previous) ? previous : menus[next][0][1]);
   }
 </script>
 
 <div class="workspace-layout">
   <a class="admin-skip" href="#workspace-content">{t('Skip to content')}</a>
-  <nav class="rail" aria-label={t('Workspace')}>
-    <img class="brand-mark" src="/vmotter-mark.png?v=2" alt="VMOtter" />
-    {#each Object.keys(menus) as item}
-      <button type="button" aria-pressed={item === mode} onclick={() => switchMode(item)}>
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
-          {#if item === 'manage'}
-            <path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/>
-          {:else}
-            <rect x="2" y="3" width="20" height="15" rx="2"/><path d="M6 12l3-3 3 4 5-6M12 18v3m-4 0h8"/>
-          {/if}
-        </svg>
-        {t(labels[item])}
-      </button>
-    {/each}
-  </nav>
-  <nav class="destinations" aria-label={t('Navigation')}>
-    <strong>VMOtter · {surface === 'console' ? 'Console' : surface === 'admin' ? 'Admin' : t(labels[mode])}</strong>
-    {#each groups as entry (entry[1])}
-      <button type="button" aria-current={group === entry ? 'page' : undefined} onclick={() => visit(entry[1])}>{t(entry[0])}</button>
-    {/each}
-    <button class="signout" type="button" onclick={signOut} disabled={busy}>{t('Sign out')}</button>
-  </nav>
+  <aside class="workspace-sidebar">
+    <div class="workspace-brand">
+      <span class="brand-tile"><img class="brand-mark" src="/vmotter-mark.png?v=2" alt="" /></span>
+      <div><strong>VMOtter</strong><small>{product}</small></div>
+    </div>
+    <nav class="mode-nav" aria-label={t('Workspace')}>
+      {#each modes as item (item)}
+        <button type="button" aria-pressed={item === mode} onclick={() => switchMode(item)}>{t(labels[item])}</button>
+      {/each}
+    </nav>
+    <nav class="destinations" aria-label={t('Navigation')}>
+      {#each groups as entry, index (entry[1])}
+        <button type="button" aria-current={group === entry ? 'page' : undefined} onclick={() => visit(entry[1])}>
+          <span class="menu-number" aria-hidden="true">{menuNumber(index)}</span>
+          {t(entry[0])}
+        </button>
+      {/each}
+    </nav>
+    <div class="workspace-account">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+        <circle cx="12" cy="7" r="4" /><path d="M3 21a9 9 0 0 1 18 0" />
+      </svg>
+      <div><strong>{t(accountRole)}</strong>{#if readOnly}<small>{t('Read only')}</small>{/if}</div>
+    </div>
+  </aside>
   <div class="workspace-shell">
-    <div class="workspace-bar">
-      <div class="location">{t(labels[mode])} <span>/</span> <strong>{t(group?.[0] ?? titles[page])}</strong>
+    <header class="workspace-bar">
+      <div class="location">
+        <span>{t(labels[mode])}</span>
+        {#if page !== 'instances'}<span aria-hidden="true">/</span><strong>{t(group?.[0] ?? titles[page])}</strong>{/if}
         {#if readOnly}<span class="pill">{t('Read only')}</span>{/if}
       </div>
       <select class="compact" aria-label={t('Navigation')} value={group?.[1]} onchange={event => visit(event.currentTarget.value)}>
-        {#each groups as entry (entry[1])}<option value={entry[1]}>{t(entry[0])}</option>{/each}
+        {#each groups as entry, index (entry[1])}<option value={entry[1]}>{menuNumber(index)} {t(entry[0])}</option>{/each}
       </select>
-      {@render languagePicker()}
-      <button type="button" class="compact" onclick={signOut} disabled={busy}>{t('Sign out')}</button>
-    </div>
+      <div class="workspace-actions">
+        {@render languagePicker()}
+        <button type="button" class="secondary" onclick={signOut} disabled={busy}>{t('Sign out')}</button>
+      </div>
+    </header>
     {#if group && group.length > 2}
       <nav class="tools" aria-label={t(group[0])}>
         {#each group.slice(1) as target}
@@ -69,7 +81,7 @@
         {/each}
       </nav>
     {/if}
-    <main class="workspace" id="workspace-content" tabindex="-1" bind:this={main}>
+    <main class="workspace" id="workspace-content" tabindex="-1">
       {@render children()}
     </main>
   </div>
@@ -77,44 +89,146 @@
 
 <style>
   .workspace-layout {
-    --canvas:#f6f7f9; --line:#dfe4e9; --muted:#586573; --ink:#202730; --accent:#126353;
-    --radius:.55rem; --control-border:#d3dbe1; --workspace-gutter:clamp(1rem,2.3vw,2rem);
-    color:var(--ink); background:var(--canvas); font-variant-numeric:tabular-nums;
-    display:grid; grid-template-columns:5.5rem 14rem minmax(0,1fr); min-height:100dvh;
+    color: var(--ink);
+    background: var(--canvas);
+    font-family: Pretendard, system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+    display: grid;
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+    min-height: 100dvh;
   }
-  .rail,.destinations { position:sticky; top:0; display:flex; flex-direction:column; height:100dvh; overflow-y:auto; border-right:1px solid var(--line); }
-  .rail { background:#edf1f3; align-items:center; padding:1rem .3rem; gap:.6rem; }
-  .brand-mark { margin-bottom:1rem; }
-  nav button { border:0; background:transparent; white-space:normal; overflow-wrap:anywhere; font-weight:550; }
-  nav button:hover { background:#e9eff1; }
-  nav button:focus-visible { outline-offset:-2px; }
-  .rail button { display:grid; justify-items:center; gap:.35rem; font-size:.75rem; width:100%; padding:.65rem .15rem; }
-  .rail button[aria-pressed=true] { background:#135c50; color:white; }
-  .destinations { background:#fcfdfd; padding:.75rem; gap:.25rem; }
-  .destinations strong { padding:.45rem .35rem 1rem; border-bottom:1px solid var(--line); margin-bottom:.65rem; font-size:1rem; }
-  .destinations button { text-align:left; min-height:2.45rem; }
-  .destinations [aria-current],.tools [aria-current] { color:#105949; background:#e1efe9; font-weight:700; }
-  .signout { margin-top:auto; color:var(--muted); }
-  .workspace-bar { padding:.6rem var(--workspace-gutter); min-height:3.8rem; }
-  .location,.tools { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
-  .location span { color:var(--muted); }
-  .tools { padding:.65rem var(--workspace-gutter) 0; }
-  .tools button { min-height:2.1rem; font-size:.8rem; }
-  .compact { display:none; }
-  .workspace { width:min(100%,100rem); padding:1.5rem var(--workspace-gutter) 3rem; }
-  .workspace:focus { outline:none; }
-  @media(max-width:960px){
-    .workspace-layout { grid-template-columns:5rem minmax(0,1fr); }
-    .destinations,.location { display:none; }
-    .compact { display:flex; align-items:center; width:auto; max-width:100%; min-height:2.2rem; }
+  .workspace-sidebar {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 22px 16px;
+    height: 100dvh;
+    overflow-y: auto;
+    background: var(--nav-surface);
+    color: var(--nav-ink);
   }
-  @media(max-width:640px){
-    .workspace-layout { display:block; }
-    .rail { position:static; flex-direction:row; height:auto; padding:.45rem .85rem; border-right:0; }
-    .brand-mark { margin:0 auto 0 0; }
-    .rail button { display:flex; align-items:center; width:auto; padding:.4rem .7rem; }
-    .workspace-bar { gap:.5rem; }
-    select.compact { width:100%; }
-    .tools { gap:.5rem; }
+  .workspace-brand, .workspace-account {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    overflow-wrap: anywhere;
+  }
+  .workspace-brand { min-height: 60px; padding: 7px 10px; font-size: 18px; line-height: 26px; }
+  .workspace-brand strong { display: block; }
+  .workspace-brand small, .workspace-account small { display: block; color: var(--nav-muted); font-size: 13px; font-weight: 600; line-height: 20px; }
+  .brand-tile {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--radius);
+    background: var(--nav-active);
+  }
+  .brand-tile .brand-mark { width: 36px; height: 36px; }
+  .mode-nav {
+    display: flex;
+    gap: 4px;
+    margin-top: 26px;
+    padding: 4px;
+    border-radius: var(--radius);
+    background: var(--nav-line);
+  }
+  nav button {
+    border: 0;
+    border-radius: var(--control-radius);
+    background: transparent;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-weight: 600;
+  }
+  .mode-nav button {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 40px;
+    padding: 4px 6px;
+    color: var(--nav-muted);
+  }
+  .mode-nav button { word-break: keep-all; }
+  .mode-nav button:hover, .mode-nav button[aria-pressed=true] {
+    background: var(--nav-active);
+    color: var(--nav-surface);
+  }
+  .destinations { display: grid; gap: 4px; margin-block: 26px; }
+  .destinations button {
+    display: grid;
+    grid-template-columns: 17px minmax(0, 1fr);
+    align-items: center;
+    gap: 14px;
+    min-height: 48px;
+    padding: 8px 16px;
+    color: var(--nav-muted);
+    font-weight: 500;
+    text-align: start;
+  }
+  .destinations button:is(:hover, [aria-current]) { background: var(--nav-line); color: var(--nav-ink); }
+  .destinations button[aria-current] { font-weight: 700; }
+  .menu-number { font: 500 14px/22px "IBM Plex Mono", ui-monospace, monospace; }
+  [aria-current] .menu-number, .workspace-account svg { color: var(--nav-active); }
+  .workspace-sidebar button:focus-visible { outline: 2px solid var(--nav-active); outline-offset: 2px; }
+  .mode-nav button[aria-pressed=true]:focus-visible { outline-offset: -4px; outline-color: var(--nav-surface); }
+  .workspace-account {
+    margin-top: auto;
+    min-height: 64px;
+    padding: 16px 12px 0;
+    border-top: 1px solid var(--nav-line);
+  }
+  .workspace-account svg { flex: none; }
+  .workspace-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    min-height: var(--workspace-header-height);
+    padding: 12px var(--workspace-gutter);
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .location, .tools, .workspace-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .location { color: var(--muted); overflow-wrap: anywhere; }
+  .location > span:first-child { font-size: 13px; }
+  .location strong { color: var(--ink); }
+  .workspace-actions { justify-content: end; gap: 12px; margin-inline-start: auto; }
+  .tools { padding: 12px var(--workspace-gutter) 0; }
+  .tools button { min-height: 36px; font-size: 13px; }
+  .tools button:is(:hover, [aria-current]) { color: #105949; background: #e1efe9; }
+  .tools [aria-current] { font-weight: 700; }
+  .compact { display: none; }
+  .workspace { width: min(100%, 100rem); padding: 30px var(--workspace-gutter) 30px; }
+  .workspace:focus { outline: none; }
+  @media (max-width: 960px) {
+    .workspace-layout { grid-template-columns: minmax(0, 1fr); }
+    .workspace-sidebar {
+      position: static;
+      flex-direction: row;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      height: auto;
+      padding: 8px var(--workspace-gutter);
+    }
+    .workspace-brand { min-height: auto; padding: 0; }
+    .mode-nav { margin: 0; }
+    .mode-nav button { min-width: 72px; }
+    .destinations, .workspace-account, .location:not(:has(.pill)) { display: none; }
+    .location > :not(.pill) { display: none; }
+    .compact { display: revert; flex: 1 1 12rem; width: auto; min-width: 0; }
+  }
+  @media (max-width: 640px) {
+    .workspace-brand { font-size: 16px; gap: 8px; }
+    .workspace-brand small { font-size: 11px; }
+    .brand-tile { width: 32px; height: 32px; }
+    .brand-tile .brand-mark { width: 24px; height: 24px; }
+    .mode-nav button { min-width: min(68px, 22vw); }
+    .workspace-actions { gap: 8px; }
+    .compact { flex-basis: 100%; }
+    .workspace { padding-block: 20px 24px; }
   }
 </style>
