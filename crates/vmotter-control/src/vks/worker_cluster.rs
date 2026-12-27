@@ -1059,6 +1059,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_retirement_requires_verified_absence_after_uid_guarded_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let cluster = Cluster {
+            kubeconfig: dir.path().join("node.json"),
+            kubectl: executable(dir.path(), "kubectl", r#"
+set -eu
+case "$4" in
+  get) cat "$2" ;;
+  delete)
+    cat > "$2.request"
+    if test -e "$2.complete"; then : > "$2"; fi ;;
+  *) exit 1 ;;
+esac"#),
+            node_pool: "edge".into(),
+            preferred_host: None,
+            node_ip_interface: None,
+            require_finalized_kubeadm_version: false,
+            join: None,
+        };
+        let vm = Uuid::new_v4();
+        let request = dir.path().join("node.json.request");
+        fs::write(&cluster.kubeconfig, r#"{"metadata":{"uid":"original"}}"#).unwrap();
+        assert!(cluster.remove_node("worker", vm, "replacement").await.is_err());
+        assert!(!request.exists());
+
+        let pending = cluster.remove_node("worker", vm, "original").await.unwrap_err();
+        assert!(pending.to_string().contains("Waiting for Kubernetes Node removal"));
+        let options: Value = serde_json::from_slice(&fs::read(&request).unwrap()).unwrap();
+        assert_eq!(options["preconditions"]["uid"], "original");
+
+        fs::write(dir.path().join("node.json.complete"), "").unwrap();
+        cluster.remove_node("worker", vm, "original").await.unwrap();
+        fs::remove_file(&request).unwrap();
+        cluster.remove_node("worker", vm, "original").await.unwrap();
+        assert!(!request.exists());
+    }
+
+    #[tokio::test]
     async fn retirement_checks_the_node_uid_vm_and_group() {
         let dir = tempfile::tempdir().unwrap();
         let cluster = Cluster {
