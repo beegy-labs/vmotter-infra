@@ -1,9 +1,10 @@
 <script>
+  import { currentCapacity } from './capacity-groups.js';
   import CapacityMeter from '../../shared/ui/CapacityMeter.svelte';
   import { observationLabels } from "../../shared/observability/observation.js";
   import { formatMebibytes } from '../../shared/format/format-metrics.js';
   let { observation, t } = $props();
-  let cap = $derived(observation?.state === 'current' ? observation.capacity : null);
+  let cap = $derived(currentCapacity(observation));
 </script>
 <div class="capacity">
   <div class="line">

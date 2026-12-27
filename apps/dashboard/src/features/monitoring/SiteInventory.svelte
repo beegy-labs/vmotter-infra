@@ -1,9 +1,11 @@
 <script>
+  import CapacityGroups from './CapacityGroups.svelte';
+  import { capacitySummary, currentCapacity } from './capacity-groups.js';
   import { installationRoles } from "../../shared/observability/installation-roles.js";
   import { observationLabels } from "../../shared/observability/observation.js";
   import HostCapacity from './HostCapacity.svelte';
   import { tick } from 'svelte';
-  import { formatMebibytes } from '../../shared/format/format-metrics.js';
+  import { formatMebibytes, formatNullableNumber as count } from '../../shared/format/format-metrics.js';
   let { inventory, t, openHosts, region, showNetwork = true } = $props();
   const roles = { ...installationRoles, postgresql: 'PostgreSQL', clickhouse: 'ClickHouse', collector: 'OTel Collector' };
   const labels = ['Physical server', 'Location', 'Node collection status', 'Available capacity', 'VM allocations'];
@@ -14,15 +16,18 @@
   let selected = $state('');
   let page = $state(0);
   const pageSize = 25;
+  const search = $derived(query.trim().toLowerCase());
   let locations = $derived([...new Set((inventory?.servers ?? []).map(server => server.region).filter(Boolean))].sort());
   let availableRoles = $derived([...new Set((inventory?.servers ?? []).flatMap(server => server.roles))].sort());
   let visible = $derived((inventory?.servers ?? []).filter(server =>
     (!location || server.region === location) && (!roleFilter || server.roles.includes(roleFilter)) &&
     [server.name, server.region, server.zone, server.site, server.worker_name]
-      .some(value => value?.toLowerCase().includes(query.trim().toLowerCase()))));
+      .some(value => value?.toLowerCase().includes(search))));
   let pageCount = $derived(Math.max(1, Math.ceil(visible.length / pageSize)));
   let currentPage = $derived(Math.min(page, pageCount - 1));
   let rows = $derived(visible.slice(currentPage * pageSize, (currentPage + 1) * pageSize));
+  const usageByHost = $derived(new Map(rows.filter(server => server.worker_name)
+    .map(server => [server.id, capacitySummary([server])])));
   let detail = $derived(rows.find(server => server.id === selected));
   async function showDetails(id) {
     selected = id;
@@ -30,7 +35,6 @@
     if (!detailsDialog.open) detailsDialog.showModal();
   }
 
-  const count = n => n == null ? '—' : n.toLocaleString();
 </script>
 
 <section class="panel">
@@ -71,7 +75,7 @@
         <tbody role={'rowgroup'}>
           {#each rows as server (server.id)}
             {@const state = server.observation?.state}
-            {@const capacity = state === 'current' ? server.observation.capacity : null}
+            {@const capacity = currentCapacity(server.observation)}
             {@const vm = server.allocation}
             <tr role={'row'}>
               <td role={'cell'} data-label={t(labels[0])}>
@@ -95,8 +99,12 @@
               </td>
               <td role={'cell'} data-label={t(labels[4])}>
                 {#if server.worker_name}
-                  VM {count(vm?.instances ?? 0)} · VKS {count(vm?.workers ?? 0)} · {t('Monitoring')} {count(vm?.monitoring ?? 0)}
-                  <small>{t('Virtual disk size')} · {count(vm?.disk_gib ?? 0)} GiB</small>
+                  {@const usage = usageByHost.get(server.id)}
+                  {count(usage.assigned)} vCPU
+                  {#if usage.groups}
+                    · {count(usage.vmCount)} VM
+                  {/if}
+                  <small>{t('Virtual disk size')} · {count(vm?.disk_gib)} GiB</small>
                 {:else}—{/if}
               </td>
             </tr>
@@ -124,6 +132,7 @@
     <p>{t('Location')} · {[detail.region, detail.zone, detail.site].filter(Boolean).join(' / ') || '—'}</p>
     {#if detail.worker_name}
       <HostCapacity observation={detail.observation} {t} />
+      <CapacityGroups summary={usageByHost.get(detail.id)} {t} />
     {:else}
       <p>{t('Outside compute pool')}</p>
     {/if}

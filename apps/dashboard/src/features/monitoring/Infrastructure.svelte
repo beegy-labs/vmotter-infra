@@ -1,4 +1,6 @@
 <script>
+  import CapacityGroups from './CapacityGroups.svelte';
+  import { capacitySummary } from './capacity-groups.js';
   import { createFleetEventReader } from "../../shared/observability/monitor-client.js";
   import MetricStrip from '../../shared/ui/MetricStrip.svelte';
   import PageHeader from '../../shared/ui/PageHeader.svelte';
@@ -8,7 +10,7 @@
   import MonitoringHistory from './MonitoringHistory.svelte';
   import { onMount, untrack } from 'svelte';
   import SiteInventory from './SiteInventory.svelte';
-  import { sumMeasurements as sum, formatMebibytes, formatNullableNumber as number } from '../../shared/format/format-metrics.js';
+  import { formatMebibytes, formatNullableNumber as number } from '../../shared/format/format-metrics.js';
 
   let { api, t, section, open } = $props();
   const readFleetEvents = untrack(() => createFleetEventReader(api));
@@ -27,12 +29,7 @@
   const historyTargets = $derived([...targets, ...(summary?.clusters ?? [])
     .filter(id => !targets.some(item => item.id === id)).map(id => ({ id, label: id }))]);
   const target = $derived(targets.find(item => item.id === selectedCluster) ?? targets[0]);
-  let capacities = $derived((summary?.site_inventory?.servers ?? [])
-    .filter(server => server.observation?.state === 'current' && server.observation.capacity)
-    .map(server => server.observation.capacity));
-
-  let assigned = $derived(sum(capacities, 'allocated_vcpus'));
-  let budget = $derived(sum(capacities, 'allocatable_vcpus'));
+  const allocation = $derived(capacitySummary(summary?.site_inventory?.servers ?? []));
   let unavailable = $derived(summary ? summary.configured_hosts - summary.reachable_hosts : 0);
 
   let lastEventsCheck = -Infinity;
@@ -149,17 +146,17 @@
       </div>
       <div class="capacity-body">
         <dl class="capacity-numbers">
-          {@render stat('Assigned vCPUs', number(assigned), 'vCPU')}
-          {@render stat('Available vCPUs', number(sum(capacities, 'available_vcpus')), 'vCPU')}
-          {@render stat('Available memory', capacities.length ? formatMebibytes(sum(capacities, 'available_memory_mib')) : '—')}
+          {@render stat('Assigned vCPUs', number(allocation.assigned), 'vCPU')}
+          {@render stat('Available vCPUs', number(allocation.available), 'vCPU')}
+          {@render stat('Available memory', formatMebibytes(allocation.availableMemory))}
         </dl>
-        {#if budget > 0 && assigned != null}
+        {#if allocation.budget > 0 && allocation.assigned != null}
           <div class="capacity-bar">
-            <span>{t('Assigned vCPUs')} · {number(assigned)} / {number(budget)}</span>
-            <meter aria-label={t('Assigned vCPUs')} min="0" max={budget} value={Math.min(assigned, budget)}>{number(assigned)}</meter>
+            <span>{t('Assigned vCPUs')} · {number(allocation.assigned)} / {number(allocation.budget)}</span>
+            <meter aria-label={t('Assigned vCPUs')} min="0" max={allocation.budget} value={Math.min(allocation.assigned, allocation.budget)}>{number(allocation.assigned)}</meter>
           </div>
         {/if}
-        <small>{t('Hosts with current capacity data')} · {capacities.length} / {number(summary.configured_hosts)}</small>
+        <small>{t('Hosts with current capacity data')} · {allocation.reporting} / {number(summary.configured_hosts)}</small>
       </div>
     </section>
     <section class="panel dhcp-panel">
@@ -179,6 +176,7 @@
       </div>
     </section>
   </div>
+  <CapacityGroups summary={allocation} {t} />
 {:else if section === 'metal'}
   <StoredHistory bind:this={chart} {api} {t} kind="physical" servers={summary.site_inventory?.servers ?? []} />
   <SiteInventory inventory={summary.site_inventory} {t} region="" openHosts={() => open('fleet-hosts')} showNetwork={false} />
