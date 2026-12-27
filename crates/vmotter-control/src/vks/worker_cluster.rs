@@ -671,6 +671,8 @@ impl Cluster {
     }
 
     pub(crate) async fn remove_node(&self, name: &str, vm: uuid::Uuid, uid: &str) -> Result<()> {
+        // The authority checks absence before revoking the per-node read grant.
+        // A second GET as the controller would now be forbidden.
         if self
             .admission("retire", name, vm, Some(uid), 40)
             .await?
@@ -720,7 +722,12 @@ impl Cluster {
             Ok(())
         })
         .await
-        .context("Kubernetes Node cleanup timed out")?
+        .context("Kubernetes Node cleanup timed out")??;
+        let remaining = self
+            .kubectl(&["get", "node", name, "--ignore-not-found", "-o", "json"])
+            .await?;
+        ensure!(remaining.is_empty(), "Waiting for Kubernetes Node removal before completing cleanup");
+        Ok(())
     }
 
     pub(crate) async fn join_config(
@@ -1014,7 +1021,7 @@ mod tests {
             dir.path(),
             "admission",
             &format!(
-                "test \"$2 $3\" = 'worker-example {vm}' || exit 1\ncase \"$1\" in prepare) ;; token) printf 'abcdef.0123456789abcdef\\n' ;; *) exit 1 ;; esac"
+                "test \"$2 $3\" = 'worker-example {vm}' || exit 1\ncase \"$1\" in prepare) ;; retire) test \"$4\" = verified || exit 1 ;; token) printf 'abcdef.0123456789abcdef\\n' ;; *) exit 1 ;; esac"
             ),
         );
         let cluster = Cluster {
@@ -1035,6 +1042,9 @@ mod tests {
         cluster.validate().unwrap();
         cluster.prepare_worker("worker-example", vm).await.unwrap();
         assert!(cluster.prepare_worker("wrong-worker", vm).await.is_err());
+        // No kubectl grant remains after the authority has confirmed removal.
+        cluster.remove_node("worker-example", vm, "verified").await.unwrap();
+        assert!(cluster.remove_node("worker-example", vm, "wrong").await.is_err());
         let config: Value = serde_json::from_slice(
             &cluster
                 .join_config("worker-example", vm, None, None)

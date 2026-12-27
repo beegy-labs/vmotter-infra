@@ -53,7 +53,7 @@ async fn delete_on_worker(app: &App, job: &Job) -> Result<()> {
             cluster.drain(&job.name, vm, &uid).await?;
             ensure!(cluster.retirement_node_uid(&job.name, vm, Some(&uid), group).await?.as_deref() == Some(&uid),
                 "Kubernetes Node changed during worker cleanup");
-            remove_node = Some((cluster, vm, uid, group));
+            remove_node = Some((cluster, vm, uid));
         } else {
             cluster.ensure_missing_worker_unused(&job.name).await?;
         }
@@ -112,10 +112,8 @@ async fn delete_on_worker(app: &App, job: &Job) -> Result<()> {
         90,
     )
     .await?;
-    if let Some((cluster, vm, uid, group)) = remove_node {
+    if let Some((cluster, vm, uid)) = remove_node {
         cluster.remove_node(&job.name, vm, &uid).await?;
-        ensure!(cluster.retirement_node_uid(&job.name, vm, Some(&uid), group).await?.is_none(),
-            "Waiting for Kubernetes Node removal before completing cleanup");
     }
     Ok(())
 }
