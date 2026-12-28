@@ -61,7 +61,7 @@ pub(crate) fn limits(db: &mut impl GenericClient, project: &str) -> Result<Limit
 fn lock(tx: &mut Transaction<'_>, project: &str) -> Result<()> {
     ensure!(
         tx.query_opt(
-            "SELECT id FROM vmotter.projects WHERE id=$1 FOR UPDATE",
+            "SELECT id FROM vmotter.account_keys WHERE id=$1 FOR UPDATE",
             &[&project]
         )?
         .is_some(),
@@ -170,7 +170,7 @@ mod tests {
         crate::storage::initialize()?;
         let mut db = crate::storage::connect()?;
         db.execute(
-            "INSERT INTO vmotter.projects (id,owner) VALUES ('test','test-admin')",
+            "INSERT INTO vmotter.account_keys (id,owner) VALUES ('test','test-admin')",
             &[],
         )?;
         let mut tx = db.transaction()?;

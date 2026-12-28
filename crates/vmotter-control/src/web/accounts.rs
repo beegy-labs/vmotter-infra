@@ -2,11 +2,10 @@ use super::{ApiError, internal};
 use crate::identity::{accounts, auth};
 use axum::{
     Extension, Json,
-    extract::{Path, Query},
+    extract::Path,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
-use serde::Deserialize;
 use tokio::task;
 use uuid::Uuid;
 
@@ -14,7 +13,7 @@ fn failure(error: accounts::Failure) -> ApiError {
     match error {
         accounts::Failure::Conflict => (
             StatusCode::CONFLICT,
-            "Account or membership changed, or the last administrator would be removed.",
+            "Account changed, or the last administrator would be removed.",
         ),
         accounts::Failure::Missing => (StatusCode::NOT_FOUND, "Account unavailable."),
         accounts::Failure::Invalid => (StatusCode::BAD_REQUEST, "Invalid username or password."),
@@ -68,57 +67,6 @@ pub(super) async fn update(
     .map_err(failure)
 }
 
-#[derive(Deserialize)]
-pub(super) struct Membership {
-    version: i64,
-    role: accounts::ProjectRole,
-}
-
-#[derive(Deserialize)]
-pub(super) struct Version {
-    version: i64,
-}
-
-pub(super) async fn set_member(
-    principal: Option<Extension<auth::Principal>>,
-    Path((project, id)): Path<(String, Uuid)>,
-    Json(input): Json<Membership>,
-) -> Result<Json<accounts::User>, ApiError> {
-    task::spawn_blocking(move || {
-        accounts::membership(
-            id,
-            &project,
-            Some(input.role),
-            input.version,
-            principal.map(|Extension(actor)| actor.0),
-        )
-    })
-    .await
-    .map_err(internal)?
-    .map(Json)
-    .map_err(failure)
-}
-
-pub(super) async fn remove_member(
-    principal: Option<Extension<auth::Principal>>,
-    Path((project, id)): Path<(String, Uuid)>,
-    Query(input): Query<Version>,
-) -> Result<Json<accounts::User>, ApiError> {
-    task::spawn_blocking(move || {
-        accounts::membership(
-            id,
-            &project,
-            None,
-            input.version,
-            principal.map(|Extension(actor)| actor.0),
-        )
-    })
-    .await
-    .map_err(internal)?
-    .map(Json)
-    .map_err(failure)
-}
-
 pub(super) async fn current(
     headers: HeaderMap,
 ) -> Result<Json<Option<accounts::Account>>, ApiError> {
@@ -132,32 +80,4 @@ pub(super) async fn current(
         .map_err(internal)?
         .map(Json)
         .map_err(internal)
-}
-
-#[derive(Deserialize)]
-pub(super) struct Project {
-    project_id: String,
-}
-
-pub(super) async fn change_project(
-    headers: HeaderMap,
-    Json(input): Json<Project>,
-) -> Result<impl IntoResponse, ApiError> {
-    if !auth::same_origin(&headers) {
-        return Err((StatusCode::FORBIDDEN, "Invalid request origin."));
-    }
-    let cookie = auth::session_cookie(&headers)
-        .filter(|cookie| accounts::managed_cookie(*cookie))
-        .ok_or((
-            StatusCode::UNAUTHORIZED,
-            "Sign in to a VMOtter user account.",
-        ))?;
-    let replacement = task::spawn_blocking(move || {
-        accounts::change_project(&auth::session_hash(cookie), &input.project_id)
-    })
-    .await
-    .map_err(internal)?
-    .map_err(internal)?
-    .ok_or((StatusCode::NOT_FOUND, "Account access unavailable."))?;
-    Ok(auth::session_response(Some(replacement)))
 }

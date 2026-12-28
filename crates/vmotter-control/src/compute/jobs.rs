@@ -27,6 +27,7 @@ impl std::fmt::Debug for InitialGuestLogin {
 #[derive(Serialize)]
 pub struct Job {
     pub(crate) id: Uuid,
+    #[serde(rename = "owner_key")]
     pub(crate) project_id: String,
     request_id: Uuid,
     pub(crate) host: String,
@@ -764,7 +765,7 @@ mod queue_tests {
     fn project_instance_reads_and_mutations_cannot_use_another_projects_ids() -> Result<()> {
         crate::storage::initialize()?;
         let mut db = connect()?;
-        db.execute("INSERT INTO vmotter.projects (id, owner) VALUES ('other','operator')", &[])?;
+        db.execute("INSERT INTO vmotter.account_keys (id, owner) VALUES ('other','operator')", &[])?;
         let request = Uuid::new_v4();
         let job = queue_sized(
             request,

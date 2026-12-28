@@ -33,7 +33,7 @@ pub(crate) fn session_hash(session: Uuid) -> SessionHash {
 pub(crate) enum Role {
     Admin,
     Viewer,
-    Project,
+    Console,
 }
 
 #[derive(Clone, Copy)]
@@ -287,22 +287,15 @@ pub(crate) fn hash_password(password: &str) -> Result<String> {
         .map_err(|_| anyhow::anyhow!("could not hash password"))?.to_string())
 }
 
-pub(crate) async fn project_session(headers: &HeaderMap) -> Result<Option<(ProjectScope, Principal)>> {
-    let Some(session) = session_cookie(headers) else { return Ok(None); };
-    let key = session_hash(session);
+pub(crate) async fn writable_account(headers: &HeaderMap) -> Result<Option<String>> {
+    let Some(cookie) = session_cookie(headers).filter(|cookie| accounts::managed_cookie(*cookie)) else {
+        return Ok(None);
+    };
+    let key = session_hash(cookie);
     tokio::task::spawn_blocking(move || -> Result<_> {
-        let mut db = crate::storage::connect()?;
-        if accounts::managed_cookie(session) {
-            return Ok(accounts::session(&mut db, &key)?.filter(|session| !session.read_only)
-                .and_then(|session| session.project.map(|id| (ProjectScope(id), Principal(session.user_id)))));
-        }
-        Ok(db.query_opt(
-            "SELECT s.project_id,u.id FROM vmotter.project_sessions s
-             JOIN vmotter.users u ON u.legacy_project=s.project_id AND u.enabled
-             JOIN vmotter.project_members m ON m.project_id=s.project_id AND m.user_id=u.id
-             WHERE s.token_hash=$1 AND s.expires_at>now() AND m.role='operator'",
-            &[&&key[..]],
-        )?.map(|row| (ProjectScope(row.get(0)), Principal(row.get(1)))))
+        Ok(accounts::session(&mut crate::storage::connect()?, &key)?
+            .filter(|session| !session.read_only)
+            .and_then(|session| session.storage_key))
     }).await?
 }
 
@@ -363,7 +356,7 @@ pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
 }
 
 pub(crate) async fn authenticate(
-    State((auth, allow_project)): State<(Arc<Auth>, bool)>,
+    State((auth, console_surface)): State<(Arc<Auth>, bool)>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -379,8 +372,8 @@ pub(crate) async fn authenticate(
                 accounts::session(&mut crate::storage::connect()?, &key)
             }).await;
             match active {
-                Ok(Ok(Some(session))) if allow_project == (session.role == Role::Project) => {
-                    scope = session.project.map(ProjectScope);
+                Ok(Ok(Some(session))) if console_surface == (session.role == Role::Console) => {
+                    scope = session.storage_key.map(ProjectScope);
                     read_only = session.read_only;
                     principal = Some(Principal(session.user_id));
                     session.role
@@ -395,18 +388,6 @@ pub(crate) async fn authenticate(
                 Role::Admin
             }
             Ok(Some(role)) => role,
-            Ok(None) if allow_project => match project_session(request.headers()).await {
-                Ok(Some((project, user))) => {
-                    scope = Some(project);
-                    principal = Some(user);
-                    Role::Project
-                }
-                Ok(None) => return (StatusCode::UNAUTHORIZED, "Sign in to VMOtter.").into_response(),
-                Err(error) => {
-                    eprintln!("VMOtter project session verification: {error:#}");
-                    return credential_error(StatusCode::SERVICE_UNAVAILABLE, "account_unavailable");
-                }
-            },
             Ok(None) => return (StatusCode::UNAUTHORIZED, "Sign in to VMOtter.").into_response(),
             Err(error) => {
                 eprintln!("VMOtter session verification: {error:#}");
@@ -419,7 +400,7 @@ pub(crate) async fn authenticate(
             let read_request = (matches!(*request.method(), Method::POST | Method::DELETE)
                 && request.uri().path() == "/registry/credentials")
                 || request.method() == Method::POST
-                && (matches!(request.uri().path(), "/monitor-token" | "/account/project")
+                && (request.uri().path() == "/monitor-token"
                     || request.uri().path().strip_prefix("/vks/clusters/")
                         .and_then(|path| path.strip_suffix("/kubeconfig"))
                         .is_some_and(|id| id.parse::<Uuid>().is_ok()))
@@ -438,7 +419,7 @@ pub(crate) async fn authenticate(
         }
         role
     };
-    if allow_project && role == Role::Viewer {
+    if console_surface && role == Role::Viewer {
         return (StatusCode::FORBIDDEN, "Console access is required.").into_response();
     }
     if role == Role::Admin {
@@ -535,7 +516,6 @@ async fn login_on_surface(
             accounts::Login::Rejected => return Ok(None),
             accounts::Login::Legacy => {}
         }
-        let mut project = None;
         let role = match input.username.as_str() {
             "admin" => {
                 let row = tx.query_one("SELECT password_hash FROM vmotter.admin_password WHERE id FOR UPDATE", &[])?;
@@ -544,15 +524,6 @@ async fn login_on_surface(
             }
             "viewer" if allow_viewer && auth.viewer_hash.as_ref()
                 .is_some_and(|hash| verify_argon2(&input.password, hash)) => Role::Viewer,
-            username if !allow_viewer => {
-                let Some(account) = tx.query_opt(
-                    "SELECT project_id, password_hash FROM vmotter.project_accounts WHERE username=$1 FOR UPDATE",
-                    &[&username],
-                )? else { return Ok(None); };
-                if !verify_argon2(&input.password, account.get(1)) { return Ok(None); }
-                project = Some(account.get::<_, String>(0));
-                Role::Project
-            }
             _ => return Ok(None),
         };
         let id = Uuid::new_v4();
@@ -588,21 +559,7 @@ async fn login_on_surface(
                      )", &[],
                 )?;
             }
-            Role::Project => {
-                let project = project.context("missing authenticated project")?;
-                tx.execute("DELETE FROM vmotter.project_sessions WHERE expires_at <= now()", &[])?;
-                tx.execute(
-                    "INSERT INTO vmotter.project_sessions (token_hash, project_id, expires_at)
-                     VALUES ($1, $2, now() + make_interval(secs => $3))",
-                    &[&&key[..], &project, &(SESSION_SECONDS as f64)],
-                )?;
-                tx.execute(
-                    "DELETE FROM vmotter.project_sessions WHERE token_hash IN (
-                         SELECT token_hash FROM vmotter.project_sessions WHERE project_id=$1
-                         ORDER BY expires_at DESC OFFSET 32
-                     )", &[&project],
-                )?;
-            }
+            Role::Console => return Ok(None),
         }
         let active = read_sessions(&mut tx, auth.viewer_fingerprint.as_ref())?;
         tx.commit()?;
@@ -710,9 +667,8 @@ fn credential_error(status: StatusCode, code: &'static str) -> Response {
 fn revoke_session(client: &mut impl postgres::GenericClient, key: &SessionHash) -> Result<()> {
     client.execute(
         "WITH admins AS (DELETE FROM vmotter.admin_sessions WHERE token_hash = $1),
-              viewers AS (DELETE FROM vmotter.viewer_sessions WHERE token_hash = $1),
-              managed AS (DELETE FROM vmotter.user_sessions WHERE token_hash = $1)
-         DELETE FROM vmotter.project_sessions WHERE token_hash = $1",
+              viewers AS (DELETE FROM vmotter.viewer_sessions WHERE token_hash = $1)
+         DELETE FROM vmotter.account_sessions WHERE token_hash = $1",
         &[&&key[..]],
     )?;
     Ok(())

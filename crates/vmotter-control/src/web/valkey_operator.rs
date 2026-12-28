@@ -9,7 +9,7 @@ pub fn valkey_operator(config: &FilePath, id: Uuid, receipt: Option<&FilePath>) 
     let mut tx = db.transaction()?;
     let row = tx.query_one(
         "SELECT d.project_id,d.subnet_id,d.memory_gib,d.endpoint,d.state
-        FROM vmotter.valkey_services d JOIN vmotter.project_members m ON m.project_id=d.project_id
+        FROM vmotter.valkey_services d JOIN vmotter.account_access m ON m.project_id=d.project_id
         AND m.user_id=d.requested_by AND m.role='operator'
         JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
         WHERE d.id=$1 AND d.access='private' AND d.mode='standalone'

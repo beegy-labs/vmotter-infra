@@ -32,7 +32,7 @@
   let name = $state('');
   let regionId = $state('');
   let vpcId = $state('');
-  let projectId = $state('');
+  let ownerKey = $state('');
   let zoneId = $state('');
   let prefix = $state('');
   let groupId = $state('');
@@ -58,7 +58,7 @@
     error = '';
     try {
       inventory = await api(endpoint);
-      if (inventory.owners.length === 1) projectId = inventory.owners[0].id;
+      if (inventory.owners.length === 1) ownerKey = inventory.owners[0].id;
     } catch (failure) {
       error = failure.message;
     } finally {
@@ -74,7 +74,7 @@
     const payload = { kind };
     if (kind !== 'exclusion') payload.name = name.trim();
     if (kind === 'zone' || kind === 'vpc') payload.region_id = regionId;
-    if (kind === 'vpc') payload.project_id = projectId;
+    if (kind === 'vpc') payload.owner_key = ownerKey;
     if (kind === 'subnet' || kind === 'security_group') payload.vpc_id = vpcId;
     if (kind === 'subnet') payload.zone_id = zoneId;
     if (kind === 'subnet' || kind === 'exclusion') payload.prefix = prefix.trim();
@@ -159,7 +159,7 @@
     if (!owner) return;
     quotaBusy = true;
     try {
-      quota = await api('/api/settings/project-quota/' + encodeURIComponent(owner));
+      quota = await api('/api/settings/account-quota/' + encodeURIComponent(owner));
     } catch (failure) {
       quotaError = failure.message;
     } finally {
@@ -172,7 +172,7 @@
     quotaBusy = true;
     quotaError = '';
     try {
-      await api('/api/settings/project-quota/' + encodeURIComponent(quotaOwner), {
+      await api('/api/settings/account-quota/' + encodeURIComponent(quotaOwner), {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(quota.limits)
       });
       await loadQuota();
@@ -255,7 +255,7 @@
                     {#each networks as network (network.id)}
                       {#each inventory.subnets.filter(row => row.vpc_id === network.id) as subnet (subnet.id)}
                         <tr role={'row'}>
-                          <th role={'rowheader'} scope="row">{ownerName(inventory.owners, network.project_id, t)} / {network.name}</th>
+                          <th role={'rowheader'} scope="row">{ownerName(inventory.owners, network.owner_key, t)} / {network.name}</th>
                           <td role={'cell'} data-label={t('Subnet')}>{subnet.name}
                             <small>{t('Zone')} · {resourceName(regionZones, subnet.zone_id)}</small>
                           </td>
@@ -275,7 +275,7 @@
                           <td role={'cell'} data-label={t('IPs awaiting release')}>{subnet.pending_address_releases ?? '—'}</td>
                         </tr>
                       {:else}
-                        <tr role={'row'}><th role={'rowheader'} scope="row">{ownerName(inventory.owners, network.project_id, t)} / {network.name}</th><td role={'cell'} colspan="4" class="muted">{t('No subnets registered.')}</td></tr>
+                        <tr role={'row'}><th role={'rowheader'} scope="row">{ownerName(inventory.owners, network.owner_key, t)} / {network.name}</th><td role={'cell'} colspan="4" class="muted">{t('No subnets registered.')}</td></tr>
                       {/each}
                     {/each}
                   </tbody>
@@ -312,14 +312,14 @@
               </label>
             {/if}
             {#if kind === 'vpc'}
-              <OwnerSelect owners={inventory.owners} {t} bind:value={projectId} disabled={busy} />
+              <OwnerSelect owners={inventory.owners} {t} bind:value={ownerKey} disabled={busy} />
             {/if}
             {#if kind === 'subnet' || kind === 'security_group'}
               <label>{t('VPC')}
                 <select bind:value={vpcId} onchange={() => { zoneId = ''; }} required>
                   <option value="">{t('Select')}</option>
                   {#each inventory.vpcs as row (row.id)}
-                    <option value={row.id}>{ownerName(inventory.owners, row.project_id, t)} / {resourceName(inventory.regions, row.region_id)} / {row.name}</option>
+                    <option value={row.id}>{ownerName(inventory.owners, row.owner_key, t)} / {resourceName(inventory.regions, row.region_id)} / {row.name}</option>
                   {/each}
                 </select>
               </label>

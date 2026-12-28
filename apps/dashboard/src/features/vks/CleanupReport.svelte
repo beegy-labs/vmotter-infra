@@ -4,8 +4,8 @@
   import { loadOwners, ownerName } from '../identity/resource-owners.js';
   let owners = $state([]);
   let { api, t } = $props();
-  let project = $state('');
-  let activeProject = $state('');
+  let owner = $state('');
+  let activeOwner = $state('');
   let report = $state(null);
   let pages = $state([null]);
   let busy = $state(false);
@@ -23,7 +23,7 @@
     provisioning_in_progress: 'Provisioning in progress',
     retirement_blocked: 'Retirement blocked',
     group_delete_failed: 'Related node deletion failed',
-    project_delete_pending: 'Waiting for another deletion in this account',
+    owner_delete_pending: 'Waiting for another deletion in this account',
     missing_vm_identity: 'VM identity missing',
     no_job_record: 'No job record',
     awaiting_retirement: 'Waiting for retirement',
@@ -32,7 +32,7 @@
   const nextActions = {
     verify_target_resources: 'Verify VM, Node and storage',
     review_rollout: 'Review node update',
-    review_project_deletions: 'Review other deletions',
+    review_owner_deletions: 'Review other deletions',
     review_retirement_scope: 'Review retirement scope',
     verify_resource_absence: 'Verify resource removal',
     wait_for_reconciler: 'Waiting for the next cleanup check',
@@ -44,12 +44,12 @@
     busy = true;
     try {
       const params = new URLSearchParams();
-      if (filter) params.set('project', filter);
+      if (filter) params.set('owner', filter);
       const after = nextPages.at(-1);
       if (after) params.set('after', after);
       [report, owners] = await Promise.all([api('/api/settings/vks/cleanup-report?' + params), loadOwners(api)]);
       pages = nextPages;
-      activeProject = filter;
+      activeOwner = filter;
     } catch {
       error = true;
     } finally {
@@ -61,8 +61,8 @@
 
 <section class="panel" aria-busy={busy}>
   <div class="panel-heading"><h2>{t('VKS cleanup report')}</h2></div>
-  <form onsubmit={event => { event.preventDefault(); load([null], project.trim()); }}>
-    <OwnerSelect {owners} {t} bind:value={project} all disabled={busy} />
+  <form onsubmit={event => { event.preventDefault(); load([null], owner.trim()); }}>
+    <OwnerSelect {owners} {t} bind:value={owner} all disabled={busy} />
     <button type="submit" class="secondary" disabled={busy}>{t('Load report')}</button>
   </form>
   {#if error}<p class="error" role="alert">{t('Failed to load the cleanup report.')}</p>{/if}
@@ -81,7 +81,7 @@
           <tbody>
             {#each report.items as row (row.job_id ?? row.group_id)}
               <tr>
-                <td>{ownerName(owners, row.project, t)}</td><td><code>{row.node_name ?? row.node_uid ?? '—'}</code></td>
+                <td>{ownerName(owners, row.owner_key, t)}</td><td><code>{row.node_name ?? row.node_uid ?? '—'}</code></td>
                 <td>
                   {t(states[row.state] ?? 'Unknown')}
                   {#if nextActions[row.next_action]}<div class="muted">{t(nextActions[row.next_action])}</div>{/if}
@@ -113,9 +113,9 @@
     {#if pages.length > 1 || report.next}
       <div class="report-nav">
         <button type="button" class="secondary" disabled={busy || pages.length === 1}
-          onclick={() => load(pages.slice(0, -1), activeProject)}>{t('Previous')}</button>
+          onclick={() => load(pages.slice(0, -1), activeOwner)}>{t('Previous')}</button>
         <button type="button" class="secondary" disabled={busy || !report.next}
-          onclick={() => load([...pages, report.next], activeProject)}>{t('Next')}</button>
+          onclick={() => load([...pages, report.next], activeOwner)}>{t('Next')}</button>
       </div>
     {/if}
   {/if}

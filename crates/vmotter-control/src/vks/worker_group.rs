@@ -548,7 +548,7 @@ mod tests {
         assert!(!create("three")?);
 
         db.execute("UPDATE vmotter.worker_group SET desired_count=0", &[])?;
-        db.execute("INSERT INTO vmotter.projects (id,owner) VALUES ('alice','alice'), ('bob','bob')", &[])?;
+        db.execute("INSERT INTO vmotter.account_keys (id,owner) VALUES ('alice','alice'), ('bob','bob')", &[])?;
         let tenant_subnets = db.query(
             "WITH vpcs AS (INSERT INTO vmotter.vpcs(project_id,region_id,name)
               SELECT p,r.id,p FROM vmotter.network_regions r CROSS JOIN (VALUES ('alice'),('bob')) x(p)

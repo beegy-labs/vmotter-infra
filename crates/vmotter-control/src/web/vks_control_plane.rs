@@ -268,7 +268,7 @@ const CLUSTER_OPTIONS_SQL: &str = "SELECT v.id,v.name,r.id,r.name,z.id,z.name,h.
               FROM vmotter.vks_control_plane_limits(m.project_id,m.user_id,r.id,v.id,z.id)
               WHERE occupied>=maximum ORDER BY scope='user' DESC,scope='zone' DESC LIMIT 1),
               CASE WHEN bool_and(x.host_id IS NOT NULL) THEN 'no_available_control_plane' END) AS blocked
-             FROM vmotter.project_members m
+             FROM vmotter.account_access m
              JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
              JOIN vmotter.vpcs v ON v.project_id=m.project_id AND v.id=ANY($3)
              JOIN vmotter.network_regions r ON r.id=v.region_id
@@ -283,7 +283,7 @@ const CLUSTER_OPTIONS_SQL: &str = "SELECT v.id,v.name,r.id,r.name,z.id,z.name,h.
 
 const CLUSTER_UNAVAILABLE_REASON_SQL: &str = "SELECT CASE
                     WHEN NOT EXISTS (
-                        SELECT 1 FROM vmotter.project_members m
+                        SELECT 1 FROM vmotter.account_access m
                         JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
                         WHERE m.project_id=$1 AND m.user_id=$2 AND m.role='operator'
                     ) THEN 'operator_required'
@@ -384,7 +384,7 @@ pub(super) async fn list_clusters(
                     ) a
                 ),'[]'::jsonb) ELSE '[]'::jsonb END)
              FROM vmotter.vks_clusters c
-             JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.user_id=$2
+             JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.user_id=$2
              JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
              LEFT JOIN vmotter.vks_cluster_operations op ON op.cluster_id=c.id AND op.generation=c.generation
              WHERE c.project_id=$1 AND c.kind='managed' ORDER BY c.created_at DESC,c.id",
@@ -410,7 +410,7 @@ pub(super) async fn list_operations(
                 ORDER BY generation DESC LIMIT 50
              ) o),'[]'::jsonb)
              FROM vmotter.vks_clusters c
-             JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.user_id=$3
+             JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.user_id=$3
              JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
              WHERE c.id=$1 AND c.project_id=$2 AND c.kind='managed'",
             &[&cluster,&project,&actor],
@@ -465,7 +465,7 @@ pub(super) async fn list_worker_groups(
         let rows = db.query_opt(
             "SELECT coalesce(jsonb_agg(g.data ORDER BY g.name) FILTER (WHERE g.data IS NOT NULL),'[]'::jsonb)
              FROM vmotter.vks_clusters c
-             JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.user_id=$3
+             JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.user_id=$3
              JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
              JOIN vmotter.vks_observed_workers observation ON observation.cluster_id=c.id
              LEFT JOIN LATERAL (
@@ -620,13 +620,13 @@ mod tests {
             let key = auth::session_hash(cookie);
             let session = accounts::session(&mut tx, &key)?.unwrap();
             tx.commit()?;
-            owners.push((session.user_id, session.project.unwrap(), key));
+            owners.push((session.user_id, session.storage_key.unwrap(), key));
         }
         db.batch_execute(
             "INSERT INTO vmotter.network_regions(name) VALUES ('lab');
              INSERT INTO vmotter.network_zones(name,region_id) SELECT 'lab-a',id FROM vmotter.network_regions;
              INSERT INTO vmotter.vpcs(project_id,region_id,name)
-                SELECT p.id,r.id,'home' FROM vmotter.projects p CROSS JOIN vmotter.network_regions r
+                SELECT p.id,r.id,'home' FROM vmotter.account_keys p CROSS JOIN vmotter.network_regions r
                 WHERE p.personal_owner_id IS NOT NULL;
              INSERT INTO vmotter.subnets(vpc_id,zone_id,region_id,name,prefix,vni)
                 SELECT v.id,z.id,z.region_id,'main',('172.30.'||row_number() OVER ()||'.0/24')::cidr,
@@ -640,11 +640,11 @@ mod tests {
              INSERT INTO vmotter.vks_clusters(kind,name,project_id,owner_user_id,region_id,vpc_id,
                     kubernetes_version,desired_state,observed_state)
                 SELECT 'managed','same-name',v.project_id,p.personal_owner_id,v.region_id,v.id,'1.38.0','present','ready'
-                FROM vmotter.vpcs v JOIN vmotter.projects p ON p.id=v.project_id;
+                FROM vmotter.vpcs v JOIN vmotter.account_keys p ON p.id=v.project_id;
              INSERT INTO vmotter.jobs(id,request_id,host,name,image,status,result,project_id,private_dns_label,public_dns_label)
                 SELECT gen_random_uuid(),gen_random_uuid(),'worker',p.owner,'test','succeeded',
                        jsonb_build_object('id',gen_random_uuid()),p.id,p.owner||'-in',p.owner||'-out'
-                FROM vmotter.projects p WHERE p.personal_owner_id IS NOT NULL;"
+                FROM vmotter.account_keys p WHERE p.personal_owner_id IS NOT NULL;"
         )?;
         let vpcs: Vec<Uuid> = db.query("SELECT id FROM vmotter.vpcs", &[])?
             .iter().map(|row| row.get(0)).collect();
@@ -658,8 +658,8 @@ mod tests {
             let sessions = super::super::observation_policy::SESSION_ROWS;
             let grant = db.query_one(
                 &format!("SELECT s.user_id, p.id FROM ({sessions}) s
-                          JOIN vmotter.projects p ON p.observation_id=s.project
-                          WHERE s.token_hash=$2 AND s.role='project'"),
+                          JOIN vmotter.account_keys p ON p.observation_id=s.project
+                          WHERE s.token_hash=$2 AND s.role='console'"),
                 &[&None::<&[u8]>, &&key[..]],
             )?;
             assert_eq!(grant.get::<_, Uuid>(0), user);
@@ -697,15 +697,15 @@ mod tests {
         crate::storage::initialize()?;
         let mut db = crate::storage::connect()?;
         db.batch_execute(
-            "INSERT INTO vmotter.projects(id,owner) VALUES ('other','other');
+            "INSERT INTO vmotter.account_keys(id,owner) VALUES ('other','other');
              UPDATE vmotter.vks_quota_policies SET maximum=3 WHERE scope='global';
              INSERT INTO vmotter.users(username,password_hash) VALUES ('creator','disabled');
-             INSERT INTO vmotter.project_members(project_id,user_id,role)
-             SELECT p.id,u.id,'operator' FROM vmotter.projects p CROSS JOIN vmotter.users u;
+             INSERT INTO vmotter.account_permissions(project_id,user_id,role)
+             SELECT p.id,u.id,'operator' FROM vmotter.account_keys p CROSS JOIN vmotter.users u;
              INSERT INTO vmotter.network_regions(name) VALUES ('lab');
              INSERT INTO vmotter.network_zones(region_id,name) SELECT id,'lab-a' FROM vmotter.network_regions;
              INSERT INTO vmotter.vpcs(project_id,region_id,name)
-             SELECT p.id,r.id,'vpc' FROM vmotter.projects p CROSS JOIN vmotter.network_regions r;
+             SELECT p.id,r.id,'vpc' FROM vmotter.account_keys p CROSS JOIN vmotter.network_regions r;
              INSERT INTO vmotter.subnets(vpc_id,zone_id,region_id,name,prefix,vni)
              SELECT v.id,z.id,z.region_id,'subnet',
                     CASE v.project_id WHEN 'default' THEN '172.22.1.0/24'::cidr ELSE '172.22.2.0/24'::cidr END,
@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let row = db.query_one(
             "SELECT u.id,u.password_hash IS NULL,m.role FROM vmotter.users u
-             JOIN vmotter.project_members m ON m.user_id=u.id WHERE u.username='admin'", &[])?;
+             JOIN vmotter.account_access m ON m.user_id=u.id WHERE u.username='admin'", &[])?;
         assert!(row.get::<_,bool>(1));
         assert_eq!(row.get::<_,&str>(2), "operator");
         let actor: Uuid = row.get(0);
@@ -777,9 +777,9 @@ mod tests {
         crate::storage::initialize()?;
         let mut db = crate::storage::connect()?;
         db.batch_execute(
-            "INSERT INTO vmotter.projects(id,owner) VALUES ('alice','alice'),('other','other');
+            "INSERT INTO vmotter.account_keys(id,owner) VALUES ('alice','alice'),('other','other');
              INSERT INTO vmotter.users(username,password_hash) VALUES ('alice','test'),('other','test');
-             INSERT INTO vmotter.project_members(project_id,user_id,role)
+             INSERT INTO vmotter.account_permissions(project_id,user_id,role)
              SELECT 'alice',id,CASE username WHEN 'alice' THEN 'operator' ELSE 'viewer' END FROM vmotter.users;
              INSERT INTO vmotter.network_regions(name) VALUES ('lab');
              INSERT INTO vmotter.network_zones(region_id,name)
@@ -923,7 +923,7 @@ mod tests {
         assert!(operations.iter().all(|entry| *entry == operations[0]));
         let (cluster, operation) = operations[0];
         db.execute(
-            "UPDATE vmotter.project_members SET role='operator' WHERE user_id=$1",
+            "UPDATE vmotter.account_permissions SET role='operator' WHERE user_id=$1",
             &[&other],
         )?;
         assert_eq!(
@@ -1077,7 +1077,7 @@ mod tests {
                 .is_empty()
         );
         db.execute(
-            "UPDATE vmotter.project_members SET role='operator' WHERE user_id=$1",
+            "UPDATE vmotter.account_permissions SET role='operator' WHERE user_id=$1",
             &[&other],
         )?;
         let remove = |db: &mut postgres::Client, actor, confirmation| {
@@ -1247,9 +1247,9 @@ mod worker_tests {
         crate::storage::initialize()?;
         let mut db = crate::storage::connect()?;
         db.batch_execute(
-            "INSERT INTO vmotter.projects(id,owner) VALUES ('alice','alice'),('other','other');
+            "INSERT INTO vmotter.account_keys(id,owner) VALUES ('alice','alice'),('other','other');
              INSERT INTO vmotter.users(username,password_hash) VALUES ('alice','test');
-             INSERT INTO vmotter.project_members(project_id,user_id,role)
+             INSERT INTO vmotter.account_permissions(project_id,user_id,role)
              SELECT 'alice',id,'operator' FROM vmotter.users WHERE username='alice';
              INSERT INTO vmotter.network_regions(name) VALUES ('lab');
              INSERT INTO vmotter.network_zones(region_id,name)

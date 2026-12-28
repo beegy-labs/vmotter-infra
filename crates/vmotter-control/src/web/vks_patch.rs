@@ -55,7 +55,7 @@ pub(super) async fn schedule(
         let row = tx.query_opt(
             "SELECT c.kubernetes_version,c.generation,h.id,h.revision
              FROM vmotter.vks_clusters c
-             JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.user_id=$3 AND m.role='operator'
+             JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.user_id=$3 AND m.role='operator'
              JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
              JOIN vmotter.vks_control_plane_reservations r ON r.cluster_id=c.id
              JOIN vmotter.vks_control_plane_hosts h ON h.id=r.host_id AND h.state='eligible'
@@ -129,14 +129,14 @@ pub(super) async fn list(
                       'target_version',p.target_version,'upgrade_stage',p.upgrade_stage,
                       'worker_plan',CASE WHEN p.upgrade_stage='workers' THEN p.worker_plan END,'run_at',p.run_at,'updated_at',p.updated_at)
              FROM vmotter.vks_control_plane_patches p JOIN vmotter.vks_clusters c ON c.id=p.cluster_id
-             JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.user_id=$3
+             JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.user_id=$3
              JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
              WHERE c.id=$1 AND c.project_id=$2 ORDER BY p.updated_at DESC,p.id LIMIT 50",
             &[&cluster,&project,&actor],
         ).map_err(internal)?;
         let current = db.query_opt(
             "SELECT c.kubernetes_version FROM vmotter.vks_clusters c
-             JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.user_id=$3 AND m.role='operator'
+             JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.user_id=$3 AND m.role='operator'
              JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
              WHERE c.id=$1 AND c.project_id=$2 AND c.owner_user_id=$3
                AND c.kind='managed' AND c.desired_state='present' AND c.observed_state='ready'",
@@ -169,7 +169,7 @@ pub(super) async fn cancel(
     task::spawn_blocking(move || -> Result<_,ApiError> {
         let cancelled = crate::storage::connect().map_err(internal)?.execute(
             "UPDATE vmotter.vks_control_plane_patches p SET state='cancelled',updated_at=now()
-             FROM vmotter.vks_clusters c JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.role='operator'
+             FROM vmotter.vks_clusters c JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.role='operator'
              JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
              WHERE p.id=$1 AND p.cluster_id=$2 AND p.cluster_id=c.id AND c.project_id=$3
                 AND c.owner_user_id=$4 AND m.user_id=$4 AND (p.state IN ('queued','backing_up','cancelled') OR
@@ -250,7 +250,7 @@ fn claim(db: &mut postgres::Client, approved: &[String], images: &Value) -> Resu
                         (p.upgrade_stage='upgrade' AND p.state='prepared'
                           AND split_part(p.source_version,'.',2)<>split_part(p.target_version,'.',2))
                         OR (c.owner_user_id=p.actor_id AND EXISTS (
-                          SELECT 1 FROM vmotter.users u JOIN vmotter.project_members m ON m.user_id=u.id
+                          SELECT 1 FROM vmotter.users u JOIN vmotter.account_access m ON m.user_id=u.id
                           WHERE u.id=p.actor_id AND u.enabled AND m.project_id=c.project_id AND m.role='operator'
                         ))
                       )
@@ -395,9 +395,9 @@ mod tests {
         crate::storage::initialize()?;
         let mut db = crate::storage::connect()?;
         db.batch_execute(
-            "INSERT INTO vmotter.projects(id,owner) VALUES ('patch','patch');
+            "INSERT INTO vmotter.account_keys(id,owner) VALUES ('patch','patch');
              INSERT INTO vmotter.users(username,password_hash) VALUES ('patch','fixture');
-             INSERT INTO vmotter.project_members(project_id,user_id,role)
+             INSERT INTO vmotter.account_permissions(project_id,user_id,role)
                SELECT 'patch',id,'operator' FROM vmotter.users WHERE username='patch';
              INSERT INTO vmotter.network_regions(name) VALUES ('patch');
              INSERT INTO vmotter.network_zones(region_id,name)

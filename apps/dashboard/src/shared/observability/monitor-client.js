@@ -54,11 +54,11 @@ export function createMonitorClient(api, id, capabilitiesEnabled, onChange, sign
         });
         signal.throwIfAborted();
         next.features = { logs: 'disabled', raw_logs: 'disabled', events: 'disabled', traffic: 'disabled', ...next.features };
-        if (typeof next.project_id !== 'string' || typeof next.revision !== 'string'
+        if (typeof next.owner_key !== 'string' || typeof next.revision !== 'string'
           || !Object.keys(scopeFor).every(kind => knownModes.has(next.features?.[kind]))) {
           throw failure(503, 'Monitor policy unavailable.');
         }
-        if (lastPolicy && (lastPolicy.project_id !== next.project_id || lastPolicy.revision !== next.revision)) invalidate(true);
+        if (lastPolicy && (lastPolicy.owner_key !== next.owner_key || lastPolicy.revision !== next.revision)) invalidate(true);
         lastPolicy = next;
         policy = { ...next, checked: performance.now() };
         return policy;
@@ -79,7 +79,7 @@ export function createMonitorClient(api, id, capabilitiesEnabled, onChange, sign
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          project_id: current.project_id,
+          owner_key: current.owner_key,
           scopes: Object.keys(scopeFor).filter(kind => current.features[kind] === 'monitor')
             .map(kind => scopeFor[kind]),
         }),

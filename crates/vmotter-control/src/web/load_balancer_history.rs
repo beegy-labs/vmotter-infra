@@ -109,7 +109,7 @@ pub(super) async fn history(
         .filter(|config| config.load_balancers)
         .ok_or(unavailable)?;
     let hours = query.hours()?;
-    if !crate::identity::project_accounts::valid_slug(&project) {
+    if !crate::identity::valid_slug(&project) {
         return Err(unavailable);
     }
     let owner = project.clone();

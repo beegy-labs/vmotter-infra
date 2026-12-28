@@ -39,8 +39,8 @@ fn record(input: &AccessApproval) -> Result<Result<StatusCode, StatusCode>> {
     // received the revision that removed a session or changed a placement.
     let key = &&input.session_id.as_bytes()[..];
     let managed = tx.query_opt(
-        "SELECT u.id,u.version FROM vmotter.user_sessions s JOIN vmotter.users u ON u.id=s.user_id
-         WHERE s.project_id IS NULL AND u.enabled AND u.installation_role='admin'
+        "SELECT u.id,u.version FROM vmotter.account_sessions s JOIN vmotter.users u ON u.id=s.user_id
+         WHERE s.management AND u.enabled AND u.legacy_project IS NULL AND u.installation_role='admin'
            AND s.expires_at>clock_timestamp()
            AND substring(sha256(convert_to('monitor:session:','UTF8') || s.token_hash),1,16)=$1
          FOR SHARE OF u,s",
@@ -63,7 +63,7 @@ fn record(input: &AccessApproval) -> Result<Result<StatusCode, StatusCode>> {
          FROM vmotter.observation_placements p
          JOIN vmotter.observation_instance_policy f ON f.job_id=p.job_id
          JOIN vmotter.jobs j ON j.id=p.job_id
-         JOIN vmotter.projects project ON project.id=j.project_id AND project.observation_id=p.project_id
+         JOIN vmotter.account_keys project ON project.id=j.project_id AND project.observation_id=p.project_id
          CROSS JOIN vmotter.fleet_installation installation
          WHERE installation.singleton AND p.job_id=$1 AND p.until_ms IS NULL AND f.store_raw_serial
            AND j.status='succeeded' AND j.deletion_state IS NULL AND j.result->>'id'=p.resource_id::text

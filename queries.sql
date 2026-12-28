@@ -257,34 +257,42 @@ WHERE worker_release_id IS NOT NULL AND worker_group_id IS NULL;
 ALTER TABLE vmotter.worker_rollouts ADD COLUMN IF NOT EXISTS group_id text NOT NULL DEFAULT 'default'
     REFERENCES vmotter.worker_group(id);
 
--- 025 projects
-CREATE TABLE IF NOT EXISTS vmotter.projects (
+-- 025 stable storage keys
+-- Preserve existing resource FKs, DNS identities and quota locks. Do not
+-- silently create a second namespace when upgrading an existing database.
+DO $$
+BEGIN
+    IF to_regclass('vmotter.projects') IS NOT NULL THEN
+        ALTER TABLE vmotter.projects RENAME TO account_keys;
+    END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS vmotter.account_keys (
     id text PRIMARY KEY,
     owner text NOT NULL
 );
 
 -- Existing installations serve a single authenticated operator.
-INSERT INTO vmotter.projects (id, owner) VALUES ('default', 'admin')
+INSERT INTO vmotter.account_keys (id, owner) VALUES ('default', 'admin')
 ON CONFLICT (id) DO NOTHING;
 
 ALTER TABLE vmotter.jobs
     ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT 'default'
-    REFERENCES vmotter.projects (id);
+    REFERENCES vmotter.account_keys (id);
 ALTER TABLE vmotter.worker_group
     ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT 'default'
-    REFERENCES vmotter.projects (id);
+    REFERENCES vmotter.account_keys (id);
 ALTER TABLE vmotter.worker_group
     ADD COLUMN IF NOT EXISTS resource_id uuid NOT NULL DEFAULT gen_random_uuid() UNIQUE;
 
 CREATE TABLE IF NOT EXISTS vmotter.load_balancer_identities (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     hostname text NOT NULL UNIQUE,
-    project_id text NOT NULL DEFAULT 'default' REFERENCES vmotter.projects (id)
+    project_id text NOT NULL DEFAULT 'default' REFERENCES vmotter.account_keys (id)
 );
 
 CREATE TABLE IF NOT EXISTS vmotter.resource_events (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    project_id text NOT NULL REFERENCES vmotter.projects (id),
+    project_id text NOT NULL REFERENCES vmotter.account_keys (id),
     resource_type text NOT NULL,
     resource_id uuid NOT NULL,
     action text NOT NULL,
@@ -337,7 +345,7 @@ FOR EACH ROW EXECUTE FUNCTION vmotter.sync_load_balancer_identities();
 
 -- 026 load balancer samples
 CREATE TABLE IF NOT EXISTS vmotter.load_balancer_samples_pending (
-    project_id text NOT NULL REFERENCES vmotter.projects (id),
+    project_id text NOT NULL REFERENCES vmotter.account_keys (id),
     load_balancer_id uuid NOT NULL,
     hostname text NOT NULL,
     window_start bigint NOT NULL,
@@ -388,7 +396,7 @@ CREATE TABLE IF NOT EXISTS vmotter.network_zones (
 
 CREATE TABLE IF NOT EXISTS vmotter.vpcs (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    project_id text NOT NULL REFERENCES vmotter.projects(id),
+    project_id text NOT NULL REFERENCES vmotter.account_keys(id),
     region_id uuid NOT NULL REFERENCES vmotter.network_regions(id),
     name text NOT NULL,
     UNIQUE (project_id, region_id, name),
@@ -681,7 +689,7 @@ ALTER TABLE vmotter.jobs ADD COLUMN IF NOT EXISTS ssh_tls_enabled boolean NOT NU
 
 -- 047 project compute quota
 CREATE TABLE IF NOT EXISTS vmotter.project_compute_quotas (
-    project_id text PRIMARY KEY REFERENCES vmotter.projects(id),
+    project_id text PRIMARY KEY REFERENCES vmotter.account_keys(id),
     vm_limit bigint CHECK (vm_limit >= 0),
     vcpu_limit bigint CHECK (vcpu_limit >= 0),
     memory_mib_limit bigint CHECK (memory_mib_limit >= 0),
@@ -760,24 +768,9 @@ WHERE edge.id
         )
     );
 
--- 051 project accounts
-CREATE TABLE IF NOT EXISTS vmotter.project_accounts (
-    project_id text PRIMARY KEY REFERENCES vmotter.projects (id),
-    username text NOT NULL UNIQUE,
-    password_hash text NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS vmotter.project_sessions (
-    token_hash bytea PRIMARY KEY,
-    project_id text NOT NULL REFERENCES vmotter.project_accounts (project_id) ON DELETE CASCADE,
-    expires_at timestamptz NOT NULL
-);
-CREATE INDEX IF NOT EXISTS project_sessions_project_expiry
-    ON vmotter.project_sessions (project_id, expires_at DESC);
-
 -- 052 project ssh keys
 ALTER TABLE vmotter.ssh_device_keys
-    ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT 'default' REFERENCES vmotter.projects (id);
+    ADD COLUMN IF NOT EXISTS project_id text NOT NULL DEFAULT 'default' REFERENCES vmotter.account_keys (id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS ssh_device_keys_project_public_key
     ON vmotter.ssh_device_keys (project_id, public_key);
@@ -824,11 +817,11 @@ ALTER TABLE vmotter.worker_group
 -- 057 observation project identity
 -- Keep the legacy project key for existing APIs. Observation records use an
 -- independent identity so recreating a project key cannot reveal old records.
-ALTER TABLE vmotter.projects
+ALTER TABLE vmotter.account_keys
     ADD COLUMN IF NOT EXISTS observation_id uuid NOT NULL DEFAULT gen_random_uuid();
 
 CREATE UNIQUE INDEX IF NOT EXISTS projects_observation_id
-    ON vmotter.projects (observation_id);
+    ON vmotter.account_keys (observation_id);
 
 CREATE OR REPLACE FUNCTION vmotter.keep_observation_project_identity()
 RETURNS trigger LANGUAGE plpgsql AS $$
@@ -840,9 +833,9 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS keep_observation_project_identity ON vmotter.projects;
+DROP TRIGGER IF EXISTS keep_observation_project_identity ON vmotter.account_keys;
 CREATE TRIGGER keep_observation_project_identity
-    BEFORE UPDATE OF observation_id ON vmotter.projects
+    BEFORE UPDATE OF observation_id ON vmotter.account_keys
     FOR EACH ROW EXECUTE FUNCTION vmotter.keep_observation_project_identity();
 
 -- 058 observation policy
@@ -1002,7 +995,7 @@ CREATE OR REPLACE FUNCTION vmotter.copy_observation_resource_event()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM vmotter.append_observation_journal('event', p.observation_id, NEW.resource_id, NEW.action)
-    FROM vmotter.projects p WHERE p.id=NEW.project_id;
+    FROM vmotter.account_keys p WHERE p.id=NEW.project_id;
     RETURN NULL;
 END;
 $$;
@@ -1030,7 +1023,7 @@ BEGIN
         RETURN NULL;
     END IF;
     PERFORM vmotter.append_observation_journal('event', p.observation_id, NEW.id, action)
-    FROM vmotter.projects p WHERE p.id=NEW.project_id;
+    FROM vmotter.account_keys p WHERE p.id=NEW.project_id;
     RETURN NULL;
 END;
 $$;
@@ -1045,59 +1038,46 @@ CREATE TABLE IF NOT EXISTS vmotter.users (
     username text NOT NULL UNIQUE CHECK (length(username) BETWEEN 1 AND 100),
     password_hash text,
     installation_role text CHECK (installation_role IN ('admin','viewer')),
-    legacy_project text UNIQUE REFERENCES vmotter.projects(id) ON DELETE CASCADE,
+    legacy_project text UNIQUE REFERENCES vmotter.account_keys(id) ON DELETE CASCADE,
     enabled boolean NOT NULL DEFAULT true,
     version bigint NOT NULL DEFAULT 1 CHECK (version > 0),
     CHECK ((password_hash IS NULL) = (legacy_project IS NOT NULL)),
     CHECK (legacy_project IS NULL OR installation_role IS NULL)
 );
 
-CREATE TABLE IF NOT EXISTS vmotter.project_members (
-    project_id text NOT NULL REFERENCES vmotter.projects(id) ON DELETE CASCADE,
+DO $$
+BEGIN
+    IF to_regclass('vmotter.project_members') IS NOT NULL THEN
+        ALTER TABLE vmotter.project_members RENAME TO account_permissions;
+    END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS vmotter.account_permissions (
+    project_id text NOT NULL REFERENCES vmotter.account_keys(id) ON DELETE CASCADE,
     user_id uuid NOT NULL REFERENCES vmotter.users(id) ON DELETE CASCADE,
     role text NOT NULL CHECK (role IN ('operator','viewer')),
     PRIMARY KEY (project_id,user_id)
 );
 
-CREATE TABLE IF NOT EXISTS vmotter.user_sessions (
+-- Session scope is determined by the authenticated user only. Old switched
+-- sessions are not imported. Clients sign in again after the upgrade.
+CREATE TABLE IF NOT EXISTS vmotter.account_sessions (
     token_hash bytea PRIMARY KEY CHECK (octet_length(token_hash)=32),
     user_id uuid NOT NULL REFERENCES vmotter.users(id) ON DELETE CASCADE,
-    project_id text,
-    expires_at timestamptz NOT NULL,
-    FOREIGN KEY (project_id,user_id) REFERENCES vmotter.project_members(project_id,user_id) ON DELETE CASCADE
+    management boolean NOT NULL,
+    expires_at timestamptz NOT NULL
 );
+CREATE INDEX IF NOT EXISTS account_sessions_user_expiry
+    ON vmotter.account_sessions(user_id,expires_at DESC);
 
-CREATE INDEX IF NOT EXISTS user_sessions_user_expiry ON vmotter.user_sessions(user_id,expires_at DESC);
-
-INSERT INTO vmotter.users(username,legacy_project)
-SELECT username,project_id FROM vmotter.project_accounts
-ON CONFLICT (legacy_project) DO NOTHING;
-
-INSERT INTO vmotter.project_members(project_id,user_id,role)
-SELECT legacy_project,id,'operator' FROM vmotter.users WHERE legacy_project IS NOT NULL
-ON CONFLICT DO NOTHING;
-
-CREATE OR REPLACE FUNCTION vmotter.sync_legacy_observation_account()
-RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE account_id uuid;
+-- Retire the legacy login hook on upgrade. Keep historical identities and
+-- old account records intact; fresh installations have no shared login tables.
+DO $$
 BEGIN
-    IF TG_OP='DELETE' THEN
-        DELETE FROM vmotter.users WHERE legacy_project=OLD.project_id;
-        RETURN NULL;
+    IF to_regclass('vmotter.project_accounts') IS NOT NULL THEN
+        DROP TRIGGER IF EXISTS sync_legacy_observation_account ON vmotter.project_accounts;
     END IF;
-    INSERT INTO vmotter.users(username,legacy_project)
-    VALUES(NEW.username,NEW.project_id)
-    ON CONFLICT (legacy_project) DO UPDATE SET username=EXCLUDED.username, version=vmotter.users.version+1
-    RETURNING id INTO account_id;
-    INSERT INTO vmotter.project_members(project_id,user_id,role)
-    VALUES(NEW.project_id,account_id,'operator') ON CONFLICT DO NOTHING;
-    RETURN NULL;
-END;
-$$;
-
-DROP TRIGGER IF EXISTS sync_legacy_observation_account ON vmotter.project_accounts;
-CREATE TRIGGER sync_legacy_observation_account AFTER INSERT OR UPDATE OR DELETE ON vmotter.project_accounts
-    FOR EACH ROW EXECUTE FUNCTION vmotter.sync_legacy_observation_account();
+END $$;
+DROP FUNCTION IF EXISTS vmotter.sync_legacy_observation_account();
 
 -- 063 observation logs
 ALTER TABLE vmotter.observation_instance_policy
@@ -1205,7 +1185,7 @@ BEGIN
         CASE WHEN j.result->>'id' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
              THEN (j.result->>'id')::uuid END,
         p.observation_id,p.id INTO vm,project,slug
-    FROM vmotter.jobs j JOIN vmotter.projects p ON p.id=j.project_id
+    FROM vmotter.jobs j JOIN vmotter.account_keys p ON p.id=j.project_id
     WHERE j.id=NEW.job_id AND j.status='succeeded' AND j.deletion_state IS NULL AND j.monitoring_slot IS NULL;
 
     SELECT * INTO route FROM vmotter.observation_history_routes
@@ -1299,7 +1279,7 @@ BEGIN
                 'before',old_policy,'after',jsonb_build_object(
                     'metrics',NEW.metrics_mode,'history',NEW.history_mode,'store_metrics',NEW.store_metrics,
                     'serial_logs',NEW.store_serial,'raw_serial_logs',NEW.store_raw_serial)))
-        FROM vmotter.jobs j JOIN vmotter.projects p ON p.id=j.project_id WHERE j.id=NEW.job_id;
+        FROM vmotter.jobs j JOIN vmotter.account_keys p ON p.id=j.project_id WHERE j.id=NEW.job_id;
     END IF;
     RETURN NULL;
 END;
@@ -1367,7 +1347,7 @@ BEGIN
             'errors_5xx', NEW.counters->>'errors_5xx',
             'received_bytes', NEW.counters->>'received_bytes',
             'sent_bytes', NEW.counters->>'sent_bytes'))
-    FROM vmotter.projects p JOIN vmotter.observation_balancer_policy b
+    FROM vmotter.account_keys p JOIN vmotter.observation_balancer_policy b
          ON b.balancer_id=NEW.load_balancer_id AND b.mode IN ('shadow','monitor')
     WHERE p.id=NEW.project_id AND NOT EXISTS (
         SELECT 1 FROM vmotter.observation_direct_traffic_routes r
@@ -1444,7 +1424,7 @@ CREATE TABLE IF NOT EXISTS vmotter.vks_clusters (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     kind text NOT NULL CHECK (kind IN ('shared_legacy', 'managed', 'observe_only')),
     name text NOT NULL CHECK (btrim(name) <> ''),
-    project_id text REFERENCES vmotter.projects(id),
+    project_id text REFERENCES vmotter.account_keys(id),
     owner_user_id uuid REFERENCES vmotter.users(id),
     region_id uuid REFERENCES vmotter.network_regions(id),
     vpc_id uuid,
@@ -2061,12 +2041,12 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'VKS installation quota is missing' USING ERRCODE = '55000';
     END IF;
-    PERFORM 1 FROM vmotter.users u JOIN vmotter.project_members m ON m.user_id=u.id
+    PERFORM 1 FROM vmotter.users u JOIN vmotter.account_access m ON m.user_id=u.id
     WHERE u.id=actor AND u.enabled AND m.project_id=project AND m.role='operator' FOR SHARE OF u,m;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'VKS requires an active project operator' USING ERRCODE = '42501';
     END IF;
-    PERFORM 1 FROM vmotter.projects p WHERE p.id=project FOR UPDATE;
+    PERFORM 1 FROM vmotter.account_keys p WHERE p.id=project FOR UPDATE;
     SELECT * INTO target FROM vmotter.vks_clusters c
     WHERE c.id=cluster AND c.project_id=project AND c.kind='managed'
       AND c.desired_state='present' AND c.observed_state='ready' FOR UPDATE;
@@ -2160,12 +2140,12 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'VKS installation quota is missing' USING ERRCODE = '55000';
     END IF;
-    PERFORM 1 FROM vmotter.users u JOIN vmotter.project_members m ON m.user_id=u.id
+    PERFORM 1 FROM vmotter.users u JOIN vmotter.account_access m ON m.user_id=u.id
     WHERE u.id=actor AND u.enabled AND m.project_id=project AND m.role='operator' FOR SHARE OF u,m;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'VKS requires an active project operator' USING ERRCODE = '42501';
     END IF;
-    PERFORM 1 FROM vmotter.projects p WHERE p.id=project FOR UPDATE;
+    PERFORM 1 FROM vmotter.account_keys p WHERE p.id=project FOR UPDATE;
     SELECT * INTO target FROM vmotter.vks_clusters c
     WHERE c.id=cluster AND c.project_id=project AND c.kind='managed' AND c.owner_user_id=actor FOR UPDATE;
     IF NOT FOUND THEN
@@ -2852,7 +2832,7 @@ CREATE OR REPLACE FUNCTION vmotter.retry_vks_preflight(
 DECLARE
     target record;
 BEGIN
-    PERFORM 1 FROM vmotter.users u JOIN vmotter.project_members m ON m.user_id=u.id
+    PERFORM 1 FROM vmotter.users u JOIN vmotter.account_access m ON m.user_id=u.id
     WHERE u.id=actor AND u.enabled AND m.project_id=project AND m.role='operator' FOR SHARE OF u,m;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'VKS requires an active project operator' USING ERRCODE='42501';
@@ -3157,7 +3137,7 @@ BEGIN
         UPDATE vmotter.vks_managed_worker_rollouts SET reason='workers_not_confirmed' WHERE id=work.id;
         RETURN;
     END IF;
-    PERFORM 1 FROM vmotter.projects WHERE id=work.project_id FOR UPDATE;
+    PERFORM 1 FROM vmotter.account_keys WHERE id=work.project_id FOR UPDATE;
     IF vmotter.compute_quota_allows(work.project_id,1,work.vcpus,work.memory_mib,
             work.root_disk_gib::bigint+work.data_disk_gib) IS NOT TRUE THEN
         UPDATE vmotter.vks_managed_worker_rollouts SET reason='surge_budget_unavailable' WHERE id=work.id;
@@ -3274,7 +3254,7 @@ $$;
 CREATE TABLE IF NOT EXISTS vmotter.dedicated_compute_hosts (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name text NOT NULL CHECK (length(name) BETWEEN 1 AND 63),
-    project_id text NOT NULL REFERENCES vmotter.projects(id),
+    project_id text NOT NULL REFERENCES vmotter.account_keys(id),
     zone_id uuid NOT NULL REFERENCES vmotter.network_zones(id),
     machine_id uuid NOT NULL UNIQUE,
     management_address inet NOT NULL UNIQUE
@@ -3486,7 +3466,7 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'VKS installation quota is missing' USING ERRCODE = '55000';
     END IF;
-    PERFORM 1 FROM vmotter.users u JOIN vmotter.project_members m ON m.user_id=u.id
+    PERFORM 1 FROM vmotter.users u JOIN vmotter.account_access m ON m.user_id=u.id
     WHERE u.id=actor AND u.enabled AND m.project_id=project AND m.role='operator' FOR SHARE OF u,m;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'VKS requires an active project operator' USING ERRCODE = '42501';
@@ -3849,13 +3829,36 @@ WHERE NOT EXISTS (
 
 -- 111 personal accounts
 -- Existing shared accounts keep their membership and resources.
-ALTER TABLE vmotter.projects ADD COLUMN IF NOT EXISTS personal_owner_id uuid
+ALTER TABLE vmotter.account_keys ADD COLUMN IF NOT EXISTS personal_owner_id uuid
     UNIQUE REFERENCES vmotter.users(id) ON DELETE RESTRICT;
+CREATE OR REPLACE VIEW vmotter.account_access AS
+SELECT a.project_id,a.user_id,a.role
+FROM vmotter.account_permissions a
+JOIN vmotter.account_keys k ON k.id=a.project_id
+WHERE k.personal_owner_id=a.user_id
+   OR (k.personal_owner_id IS NULL AND NOT EXISTS (
+       SELECT 1 FROM vmotter.users owner
+       WHERE owner.legacy_project=k.id AND owner.id<>a.user_id
+   ));
+
 CREATE OR REPLACE VIEW vmotter.resource_owners AS
 SELECT p.id, COALESCE(u.username, CASE WHEN p.id='default' THEN 'admin' ELSE p.id END) AS name,
        p.personal_owner_id IS NOT NULL AS personal
-FROM vmotter.projects p LEFT JOIN vmotter.users u ON u.id=p.personal_owner_id;
+FROM vmotter.account_keys p LEFT JOIN vmotter.users u ON u.id=p.personal_owner_id;
 
+
+-- Resolve a single immutable account owner for console and monitoring.
+-- Membership alone must never select a different user's resources.
+CREATE OR REPLACE VIEW vmotter.authenticated_accounts AS
+SELECT s.token_hash,s.expires_at,u.id AS user_id,u.version,u.installation_role,
+       k.id AS storage_key,k.observation_id,m.role
+FROM vmotter.account_sessions s
+JOIN vmotter.users u ON u.id=s.user_id
+LEFT JOIN vmotter.account_keys k ON k.personal_owner_id=u.id AND NOT s.management
+LEFT JOIN vmotter.account_access m ON m.project_id=k.id AND m.user_id=u.id
+WHERE u.enabled AND u.legacy_project IS NULL
+  AND ((s.management AND u.installation_role IS NOT NULL)
+    OR (NOT s.management AND u.installation_role IS NULL AND k.id IS NOT NULL AND m.role IS NOT NULL));
 
 -- 112 edge policy cache
 CREATE OR REPLACE FUNCTION vmotter.notify_edge_policy_config_changed()
@@ -3877,7 +3880,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION vmotter.notify_edge_policy_config_changed();
 -- Private container registry. Membership removal cascades through grants to credentials.
 CREATE TABLE IF NOT EXISTS vmotter.registry_repositories (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    project_id text NOT NULL REFERENCES vmotter.projects(id),
+    project_id text NOT NULL REFERENCES vmotter.account_keys(id),
     name text NOT NULL CHECK (name ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$' AND length(name)<=63),
     UNIQUE (project_id,name), UNIQUE(project_id,id)
 );
@@ -3888,7 +3891,7 @@ CREATE TABLE IF NOT EXISTS vmotter.registry_grants (
     can_push boolean NOT NULL,
     PRIMARY KEY(repository,user_id),
     FOREIGN KEY(project_id,repository) REFERENCES vmotter.registry_repositories(project_id,id),
-    FOREIGN KEY(project_id,user_id) REFERENCES vmotter.project_members(project_id,user_id) ON DELETE CASCADE
+    FOREIGN KEY(project_id,user_id) REFERENCES vmotter.account_permissions(project_id,user_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS vmotter.registry_tokens (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -3905,7 +3908,7 @@ CREATE TABLE IF NOT EXISTS vmotter.registry_tokens (
 CREATE TABLE IF NOT EXISTS vmotter.valkey_services (
     id uuid PRIMARY KEY,
     request_id uuid NOT NULL,
-    project_id text NOT NULL REFERENCES vmotter.projects(id),
+    project_id text NOT NULL REFERENCES vmotter.account_keys(id),
     requested_by uuid NOT NULL REFERENCES vmotter.users(id),
     subnet_id uuid NOT NULL REFERENCES vmotter.subnets(id),
     name text NOT NULL CHECK (name ~ '^[a-z][a-z0-9-]{0,46}[a-z0-9]$'),
@@ -4090,7 +4093,7 @@ WITH targets AS (
                  AND other_group.retirement_requested_at IS NOT NULL
                  AND other_job.id IS DISTINCT FROM j.id
                  AND other_job.deletion_state IN ('queued','running')
-           ) AS project_delete_pending,
+           ) AS owner_delete_pending,
            EXISTS (
                SELECT 1 FROM vmotter.jobs other_job
                WHERE other_job.worker_group_id=t.id AND other_job.project_id=t.project_id
@@ -4117,7 +4120,7 @@ WITH targets AS (
         WHEN status IN ('queued','running') THEN 'provisioning_in_progress'
         WHEN retirement_error IS NOT NULL THEN 'retirement_blocked'
         WHEN group_delete_failed THEN 'group_delete_failed'
-        WHEN project_delete_pending THEN 'project_delete_pending'
+        WHEN owner_delete_pending THEN 'owner_delete_pending'
         WHEN job_id IS NOT NULL AND vm_id IS NULL THEN 'missing_vm_identity'
         WHEN job_id IS NULL THEN 'no_job_record'
         ELSE 'awaiting_retirement'
@@ -4125,7 +4128,7 @@ WITH targets AS (
     FROM evidence e
 )
 SELECT resource_id, job_key, jsonb_build_object(
-    'cluster_id', cluster_id, 'project', project_id, 'group_id', resource_id, 'group', name, 'desired_workers', desired_count,
+    'cluster_id', cluster_id, 'owner_key', project_id, 'group_id', resource_id, 'group', name, 'desired_workers', desired_count,
     'retirement_requested_at', retirement_requested_at, 'retirement_checked_at',retirement_checked_at,'retired_at', retired_at,
     'job_id', job_id, 'request_id', request_id, 'rollout_id', rollout_id,
     'provisioning_state', status, 'deletion_state', deletion_state,
@@ -4143,7 +4146,7 @@ SELECT resource_id, job_key, jsonb_build_object(
         WHEN state IN ('deletion_failed','provisioning_failed','missing_vm_identity',
                        'retirement_blocked','port_still_reserved','group_delete_failed') THEN 'verify_target_resources'
         WHEN state='active_rollout' THEN 'review_rollout'
-        WHEN state='project_delete_pending' THEN 'review_project_deletions'
+        WHEN state='owner_delete_pending' THEN 'review_owner_deletions'
         WHEN state='retirement_not_requested' THEN 'review_retirement_scope'
         WHEN state IN ('deletion_recorded','retirement_recorded','no_job_record') THEN 'verify_resource_absence'
         ELSE 'wait_for_reconciler'
@@ -4155,7 +4158,7 @@ ORDER BY resource_id, job_key
 WITH eligible AS (
     SELECT c.vpc_id,c.region_id,c.kubernetes_version
     FROM vmotter.vks_clusters c
-    JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.user_id=$3 AND m.role='operator'
+    JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.user_id=$3 AND m.role='operator'
     JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
     WHERE c.id=$1 AND c.project_id=$2 AND c.kind='managed' AND c.desired_state='present'
 ), locations AS (
@@ -4184,7 +4187,7 @@ WITH visible AS (
     SELECT c.id,c.project_id,o.checked_at
     FROM vmotter.vks_clusters c
     JOIN vmotter.vks_observed_workers o ON o.cluster_id=c.id
-    JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.user_id=$3
+    JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.user_id=$3
     JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
     WHERE c.id=$1 AND c.project_id=$2 AND c.kind='managed'
 ), nodes AS (
@@ -4216,7 +4219,7 @@ SELECT jsonb_build_object(
 ) FROM visible c;
 -- vmotter-query: postgresql/vks_inventory.sql
 SELECT jsonb_build_object(
-    'id',c.id,'name',c.name,'project',c.project_id,'region',region.name,'vpc',vpc.name,
+    'id',c.id,'name',c.name,'owner_key',c.project_id,'region',region.name,'vpc',vpc.name,
     'owner',owner.name,'created_by',creator.username,
     'zones',coalesce(placement.zones,'[]'::jsonb),'version',c.kubernetes_version,
     'state',c.observed_state,'phase',op.phase,'operation_state',op.state,'failure',op.failure_code,
@@ -4301,12 +4304,13 @@ SELECT jsonb_build_object(
     'zone_accounting', 'control_plane',
     'revision', g.revision, 'checked_at', now(),
     'policies', (SELECT jsonb_agg(to_jsonb(l) || jsonb_build_object(
+        'scope', CASE WHEN l.scope='project' THEN 'owner' ELSE l.scope END,
         'remaining', CASE WHEN l.maximum IS NOT NULL AND l.reserved IS NOT NULL
             THEN greatest(0,l.maximum-l.reserved-l.in_use-l.reclaiming) END,
         'over_limit', CASE WHEN l.maximum IS NOT NULL AND l.reserved IS NOT NULL
             THEN greatest(0,l.reserved+l.in_use+l.reclaiming-l.maximum) END
         ) ORDER BY l.scope,l.target) FROM listing l),
-    'changes', coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.revision DESC) FROM recent r),'[]'::jsonb)
+    'changes', coalesce((SELECT jsonb_agg(to_jsonb(r) || jsonb_build_object('scope',CASE WHEN r.scope='project' THEN 'owner' ELSE r.scope END) ORDER BY r.revision DESC) FROM recent r),'[]'::jsonb)
 )
 FROM vmotter.vks_quota_policies g WHERE g.scope='global' AND g.target=''
 -- vmotter-query: postgresql/vks_supply.sql

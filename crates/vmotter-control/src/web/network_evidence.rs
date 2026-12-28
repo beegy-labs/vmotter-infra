@@ -533,7 +533,7 @@ pub(super) async fn policy(
         Ok(row.map(|row| {
             let total: i64 = row.get(2);
             json!({"vpc":row.get::<_,String>(0),"region_name":row.get::<_,String>(1),
-                   "rows":row.get::<_,Value>(3),"project_id":row.get::<_,String>(4),"total":total,"next_offset":(offset+MONITOR_PAGE_SIZE<total).then_some(offset+MONITOR_PAGE_SIZE),
+                   "rows":row.get::<_,Value>(3),"owner_key":row.get::<_,String>(4),"total":total,"next_offset":(offset+MONITOR_PAGE_SIZE<total).then_some(offset+MONITOR_PAGE_SIZE),
                    "previous_offset":previous_offset(offset)})
         }))
     }).await.map_err(internal)?.map_err(internal)?;

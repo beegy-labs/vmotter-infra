@@ -511,9 +511,9 @@ mod tests {
         crate::storage::initialize()?;
         let mut db = crate::storage::connect()?;
         db.batch_execute(
-            "INSERT INTO vmotter.projects(id,owner) VALUES ('alice','alice');
+            "INSERT INTO vmotter.account_keys(id,owner) VALUES ('alice','alice');
              INSERT INTO vmotter.users(username,password_hash) VALUES ('alice','test');
-             INSERT INTO vmotter.project_members(project_id,user_id,role)
+             INSERT INTO vmotter.account_permissions(project_id,user_id,role)
                  SELECT 'alice',id,'operator' FROM vmotter.users WHERE username='alice';
              INSERT INTO vmotter.network_regions(name) VALUES ('lab');
              INSERT INTO vmotter.network_zones(region_id,name) SELECT id,'zone' FROM vmotter.network_regions;

@@ -249,9 +249,9 @@ async fn session_matches(app: &App, headers: &HeaderMap, project: &str) -> Resul
     if project == jobs::DEFAULT_PROJECT {
         app.auth.check_session(headers).await.map_err(internal)
     } else {
-        auth::project_session(headers)
+        auth::writable_account(headers)
             .await
-            .map(|scope| scope.is_some_and(|(scope, _)| scope.0 == project))
+            .map(|key| key.as_deref() == Some(project))
             .map_err(internal)
     }
 }

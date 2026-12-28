@@ -205,7 +205,7 @@
       <MetricStrip>
         {@render stat('Shared VKS control plane ready / total', number(service?.masters?.ready) + ' / ' + number(service?.masters?.total))}
         {@render stat('Ready nodes / target', number(service?.managed_workers?.ready) + ' / ' + number(service?.managed_workers?.desired))}
-        {@render stat('Running pods in shared namespaces', number(service?.running_pods?.project))}
+        {@render stat('Running pods in shared namespaces', number(service?.running_pods?.shared))}
         {@render stat('Running pods across all shared namespaces', number(service?.running_pods?.total))}
       </MetricStrip>
     {:else}

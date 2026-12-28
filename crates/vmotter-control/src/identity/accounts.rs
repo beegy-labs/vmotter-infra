@@ -1,5 +1,5 @@
 use super::auth::{self, Role};
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use postgres::{GenericClient, Transaction};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -7,7 +7,7 @@ use uuid::Uuid;
 pub(crate) struct Session {
     pub user_id: Uuid,
     pub role: Role,
-    pub project: Option<String>,
+    pub storage_key: Option<String>,
     pub read_only: bool,
 }
 
@@ -20,7 +20,7 @@ pub(crate) fn installation_admin(db: &mut postgres::Client) -> Result<Uuid> {
     let scope = crate::jobs::DEFAULT_PROJECT;
     tx.execute(
         "INSERT INTO vmotter.users(id,username,legacy_project)
-         SELECT $1,'admin',id FROM vmotter.projects
+         SELECT $1,'admin',id FROM vmotter.account_keys
          WHERE id=$2 AND owner='admin' AND personal_owner_id IS NULL
          ON CONFLICT DO NOTHING",
         &[&id, &scope],
@@ -31,7 +31,7 @@ pub(crate) fn installation_admin(db: &mut postgres::Client) -> Result<Uuid> {
         &[&id, &scope],
     )?;
     tx.execute(
-        "INSERT INTO vmotter.project_members(project_id,user_id,role)
+        "INSERT INTO vmotter.account_permissions(project_id,user_id,role)
          VALUES($1,$2,'operator') ON CONFLICT DO NOTHING",
         &[&scope, &id],
     )?;
@@ -51,17 +51,15 @@ fn session_cookie() -> Uuid {
 
 pub(crate) fn session(client: &mut impl GenericClient, key: &[u8; 32]) -> Result<Option<Session>> {
     let row = client.query_opt(
-        "SELECT u.id,u.installation_role,s.project_id,m.role
-         FROM vmotter.user_sessions s JOIN vmotter.users u ON u.id=s.user_id
-         LEFT JOIN vmotter.project_members m ON m.project_id=s.project_id AND m.user_id=s.user_id
-         WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND u.enabled
-           AND (s.project_id IS NULL AND u.installation_role IS NOT NULL OR m.role IS NOT NULL)",
+        "SELECT user_id,installation_role,storage_key,role
+         FROM vmotter.authenticated_accounts
+         WHERE token_hash=$1 AND expires_at>clock_timestamp()",
         &[&&key[..]],
     )?;
     Ok(row.map(|row| {
-        let project: Option<String> = row.get(2);
-        let role = if project.is_some() {
-            Role::Project
+        let storage_key: Option<String> = row.get(2);
+        let role = if storage_key.is_some() {
+            Role::Console
         } else if row.get::<_, &str>(1) == "admin" {
             Role::Admin
         } else {
@@ -71,26 +69,26 @@ pub(crate) fn session(client: &mut impl GenericClient, key: &[u8; 32]) -> Result
             user_id: row.get(0),
             read_only: role == Role::Viewer || row.get::<_, Option<&str>>(3) == Some("viewer"),
             role,
-            project,
+            storage_key,
         }
     }))
 }
 
-fn start_session(tx: &mut Transaction<'_>, user: Uuid, project: Option<&str>) -> Result<Uuid> {
+fn start_session(tx: &mut Transaction<'_>, user: Uuid, management: bool) -> Result<Uuid> {
     let cookie = session_cookie();
     let hash = auth::session_hash(cookie);
     tx.execute(
-        "DELETE FROM vmotter.user_sessions WHERE user_id=$1 AND expires_at<=clock_timestamp()",
+        "DELETE FROM vmotter.account_sessions WHERE user_id=$1 AND expires_at<=clock_timestamp()",
         &[&user],
     )?;
     tx.execute(
-        "INSERT INTO vmotter.user_sessions(token_hash,user_id,project_id,expires_at)
+        "INSERT INTO vmotter.account_sessions(token_hash,user_id,management,expires_at)
          VALUES($1,$2,$3,clock_timestamp() + interval '8 hours')",
-        &[&&hash[..], &user, &project],
+        &[&&hash[..], &user, &management],
     )?;
     tx.execute(
-        "DELETE FROM vmotter.user_sessions WHERE token_hash IN
-         (SELECT token_hash FROM vmotter.user_sessions WHERE user_id=$1 ORDER BY expires_at DESC OFFSET 32)",
+        "DELETE FROM vmotter.account_sessions WHERE token_hash IN
+         (SELECT token_hash FROM vmotter.account_sessions WHERE user_id=$1 ORDER BY expires_at DESC OFFSET 32)",
         &[&user],
     )?;
     Ok(cookie)
@@ -121,20 +119,17 @@ pub(crate) fn login(
     }
     let user: Uuid = row.get(0);
     let installation_role: Option<&str> = row.get(2);
-    let project = if admin_surface {
-        if installation_role.is_none() {
-            return Ok(Login::Rejected);
-        }
-        None
-    } else {
-        let Some(row) = tx.query_opt(
-            "SELECT m.project_id FROM vmotter.project_members m
-             JOIN vmotter.projects p ON p.id=m.project_id WHERE m.user_id=$1
-             ORDER BY (p.personal_owner_id IS NOT NULL) DESC,m.project_id LIMIT 1", &[&user],
-        )? else { return Ok(Login::Rejected) };
-        Some(row.get::<_, String>(0))
-    };
-    Ok(Login::Managed(start_session(tx, user, project.as_deref())?))
+    if admin_surface != installation_role.is_some() {
+        return Ok(Login::Rejected);
+    }
+    if !admin_surface && tx.query_opt(
+        "SELECT 1 FROM vmotter.account_keys k
+         JOIN vmotter.account_access m ON m.project_id=k.id AND m.user_id=k.personal_owner_id
+         WHERE k.personal_owner_id=$1 FOR SHARE OF k,m", &[&user],
+    )?.is_none() {
+        return Ok(Login::Rejected);
+    }
+    Ok(Login::Managed(start_session(tx, user, admin_surface)?))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -153,31 +148,13 @@ impl InstallationRole {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ProjectRole {
-    Operator,
-    Viewer,
-}
-
-impl ProjectRole {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Operator => "operator",
-            Self::Viewer => "viewer",
-        }
-    }
-}
-
 #[derive(Serialize)]
 pub(crate) struct User {
     id: Uuid,
     username: String,
     enabled: bool,
     installation_role: Option<String>,
-    legacy_project: Option<String>,
     version: i64,
-    memberships: serde_json::Value,
 }
 
 impl User {
@@ -187,9 +164,7 @@ impl User {
             username: row.get(1),
             enabled: row.get(2),
             installation_role: row.get(3),
-            legacy_project: row.get(4),
-            version: row.get(5),
-            memberships: row.try_get(6).unwrap_or_else(|_| serde_json::json!([])),
+            version: row.get(4),
         }
     }
 }
@@ -246,12 +221,8 @@ fn password_hash(password: &str) -> Result<String, Failure> {
 pub(crate) fn list() -> Result<Vec<User>> {
     Ok(crate::storage::connect()?
         .query(
-            "SELECT u.id,u.username,u.enabled,u.installation_role,u.legacy_project,u.version,
-                coalesce((SELECT jsonb_agg(jsonb_build_object('project_id',m.project_id,'role',m.role,
-                                  'personal',p.personal_owner_id IS NOT NULL) ORDER BY m.project_id)
-                          FROM vmotter.project_members m JOIN vmotter.projects p ON p.id=m.project_id
-                          WHERE m.user_id=u.id),'[]'::jsonb)
-         FROM vmotter.users u WHERE u.username<>'admin' ORDER BY u.username LIMIT 500",
+            "SELECT u.id,u.username,u.enabled,u.installation_role,u.version
+         FROM vmotter.users u WHERE u.legacy_project IS NULL ORDER BY u.username LIMIT 500",
             &[],
         )?
         .into_iter()
@@ -262,7 +233,6 @@ pub(crate) fn list() -> Result<Vec<User>> {
 fn audit(
     tx: &mut Transaction<'_>,
     actor: Option<Uuid>,
-    project: Option<Uuid>,
     resource: Uuid,
     action: &str,
     mut data: serde_json::Value,
@@ -270,8 +240,25 @@ fn audit(
     let actor = auth::audit_actor(tx, actor)?;
     data["actor_id"] = serde_json::json!(actor);
     tx.query_one(
-        "SELECT vmotter.append_observation_journal('audit',$1,$2,$3,NULL,$4)",
-        &[&project, &resource, &action, &data],
+        "SELECT vmotter.append_observation_journal('audit',NULL,$1,$2,NULL,$3)",
+        &[&resource, &action, &data],
+    )?;
+    Ok(())
+}
+
+// Compatibility keys are deterministic and private. No client selects a key.
+fn bind_owner(tx: &mut Transaction<'_>, user: &User) -> Result<(), Failure> {
+    let key = format!("u-{}", user.id.simple());
+    tx.execute(
+        "INSERT INTO vmotter.account_keys(id,owner,personal_owner_id) VALUES($1,$2,$3)
+         ON CONFLICT (personal_owner_id) DO NOTHING",
+        &[&key, &user.username, &user.id],
+    )?;
+    tx.execute(
+        "INSERT INTO vmotter.account_permissions(project_id,user_id,role)
+         SELECT id,personal_owner_id,'operator' FROM vmotter.account_keys
+         WHERE personal_owner_id=$1 ON CONFLICT DO NOTHING",
+        &[&user.id],
     )?;
     Ok(())
 }
@@ -292,27 +279,17 @@ pub(crate) fn create(input: Create, actor: Option<Uuid>) -> Result<User, Failure
     let mut db = crate::storage::connect()?;
     let mut tx = db.transaction()?;
     tx.query_one("SELECT pg_advisory_xact_lock(197011,7)", &[])?;
-    let mut user = User::from_row(tx.query_one(
+    let user = User::from_row(tx.query_one(
         "INSERT INTO vmotter.users(username,password_hash,installation_role) VALUES($1,$2,$3)
-         RETURNING id,username,enabled,installation_role,legacy_project,version",
+         RETURNING id,username,enabled,installation_role,version",
         &[&name, &hash, &role],
     )?);
     if role.is_none() {
-        let scope = format!("u-{}", user.id.simple());
-        tx.execute(
-            "INSERT INTO vmotter.projects(id,owner,personal_owner_id) VALUES($1,$2,$3)",
-            &[&scope, &user.username, &user.id],
-        )?;
-        tx.execute(
-            "INSERT INTO vmotter.project_members(project_id,user_id,role) VALUES($1,$2,'operator')",
-            &[&scope, &user.id],
-        )?;
-        user.memberships = serde_json::json!([{"project_id":scope,"role":"operator","personal":true}]);
+        bind_owner(&mut tx, &user)?;
     }
     audit(
         &mut tx,
         actor,
-        None,
         user.id,
         "user_created",
         serde_json::json!({
@@ -327,13 +304,13 @@ fn locked_account(tx: &mut Transaction<'_>, user: Uuid, version: i64) -> Result<
     tx.query_one("SELECT pg_advisory_xact_lock(197011,7)", &[])?;
     let user = tx
         .query_opt(
-            "SELECT id,username,enabled,installation_role,legacy_project,version
-         FROM vmotter.users WHERE id=$1 FOR UPDATE",
+            "SELECT id,username,enabled,installation_role,version
+         FROM vmotter.users WHERE id=$1 AND legacy_project IS NULL FOR UPDATE",
             &[&user],
         )?
         .map(User::from_row)
         .ok_or(Failure::Missing)?;
-    if user.version != version || user.legacy_project.is_some() {
+    if user.version != version {
         return Err(Failure::Conflict);
     }
     Ok(user)
@@ -341,7 +318,7 @@ fn locked_account(tx: &mut Transaction<'_>, user: Uuid, version: i64) -> Result<
 
 fn revoke(tx: &mut Transaction<'_>, user: Uuid) -> Result<()> {
     tx.execute(
-        "DELETE FROM vmotter.user_sessions WHERE user_id=$1",
+        "DELETE FROM vmotter.account_sessions WHERE user_id=$1",
         &[&user],
     )?;
     Ok(())
@@ -361,14 +338,16 @@ pub(crate) fn update(id: Uuid, input: Update, actor: Option<Uuid>) -> Result<Use
     let updated = User::from_row(tx.query_one(
         "UPDATE vmotter.users SET enabled=$2,installation_role=$3,password_hash=coalesce($4,password_hash),
              version=version+1 WHERE id=$1
-         RETURNING id,username,enabled,installation_role,legacy_project,version",
+         RETURNING id,username,enabled,installation_role,version",
         &[&id, &input.enabled, &role, &hash],
     )?);
+    if role.is_none() && prior.installation_role.is_some() {
+        bind_owner(&mut tx, &updated)?;
+    }
     revoke(&mut tx, id)?;
     audit(
         &mut tx,
         actor,
-        None,
         id,
         "user_permissions_changed",
         serde_json::json!({
@@ -381,67 +360,10 @@ pub(crate) fn update(id: Uuid, input: Update, actor: Option<Uuid>) -> Result<Use
     Ok(updated)
 }
 
-pub(crate) fn membership(
-    id: Uuid,
-    project: &str,
-    role: Option<ProjectRole>,
-    version: i64,
-    actor: Option<Uuid>,
-) -> Result<User, Failure> {
-    let mut db = crate::storage::connect()?;
-    let mut tx = db.transaction()?;
-    locked_account(&mut tx, id, version)?;
-    let project_id: Uuid = tx
-        .query_opt(
-            "SELECT observation_id FROM vmotter.projects WHERE id=$1 AND personal_owner_id IS NULL FOR SHARE",
-            &[&project],
-        )?
-        .ok_or(Failure::Missing)?
-        .get(0);
-    let before: Option<String> = tx
-        .query_opt(
-            "SELECT role FROM vmotter.project_members WHERE project_id=$1 AND user_id=$2",
-            &[&project, &id],
-        )?
-        .map(|row| row.get(0));
-    let after = role.map(ProjectRole::name);
-    if let Some(role) = after {
-        tx.execute(
-            "INSERT INTO vmotter.project_members(project_id,user_id,role) VALUES($1,$2,$3)
-             ON CONFLICT (project_id,user_id) DO UPDATE SET role=EXCLUDED.role",
-            &[&project, &id, &role],
-        )?;
-    } else {
-        tx.execute(
-            "DELETE FROM vmotter.project_members WHERE project_id=$1 AND user_id=$2",
-            &[&project, &id],
-        )?;
-    }
-    let user = User::from_row(tx.query_one(
-        "UPDATE vmotter.users SET version=version+1 WHERE id=$1
-         RETURNING id,username,enabled,installation_role,legacy_project,version",
-        &[&id],
-    )?);
-    revoke(&mut tx, id)?;
-    audit(
-        &mut tx,
-        actor,
-        Some(project_id),
-        id,
-        "project_membership_changed",
-        serde_json::json!({"before": {"role": before}, "after": {"role": after}}),
-    )?;
-    tx.commit()?;
-    Ok(user)
-}
-
 #[derive(Serialize)]
 pub(crate) struct Account {
     user_id: Uuid,
     username: String,
-    project: Option<String>,
-    projects: Vec<String>,
-    personal: Option<String>,
     read_only: bool,
 }
 
@@ -454,45 +376,11 @@ pub(crate) fn current(key: &[u8; 32]) -> Result<Option<Account>> {
         "SELECT username FROM vmotter.users WHERE id=$1",
         &[&active.user_id],
     )?;
-    let projects = db.query(
-        "SELECT m.project_id,p.personal_owner_id IS NOT NULL FROM vmotter.project_members m
-         JOIN vmotter.projects p ON p.id=m.project_id WHERE m.user_id=$1 ORDER BY m.project_id",
-        &[&active.user_id],
-    )?;
     Ok(Some(Account {
         user_id: active.user_id,
         username: row.get(0),
-        project: active.project,
-        personal: projects.iter().find(|row| row.get::<_, bool>(1)).map(|row| row.get(0)),
-        projects: projects.into_iter().map(|row| row.get(0)).collect(),
         read_only: active.read_only,
     }))
-}
-
-pub(crate) fn change_project(key: &[u8; 32], project: &str) -> Result<Option<Uuid>> {
-    let mut db = crate::storage::connect()?;
-    let mut tx = db.transaction()?;
-    let Some(active) = session(&mut tx, key)? else {
-        return Ok(None);
-    };
-    let row = tx.query_opt(
-        "SELECT 1 FROM vmotter.project_members m JOIN vmotter.users u ON u.id=m.user_id
-         WHERE m.user_id=$1 AND m.project_id=$2 AND u.enabled FOR UPDATE OF u",
-        &[&active.user_id, &project],
-    )?;
-    if row.is_none() {
-        return Ok(None);
-    }
-    ensure!(
-        tx.execute(
-            "DELETE FROM vmotter.user_sessions WHERE token_hash=$1",
-            &[&&key[..]]
-        )? == 1,
-        "session changed"
-    );
-    let cookie = start_session(&mut tx, active.user_id, Some(project))?;
-    tx.commit()?;
-    Ok(Some(cookie))
 }
 
 pub(crate) fn change_password(key: &[u8; 32], previous: &str, next: &str) -> Result<bool, Failure> {
@@ -520,7 +408,6 @@ pub(crate) fn change_password(key: &[u8; 32], previous: &str, next: &str) -> Res
     audit(
         &mut tx,
         Some(active.user_id),
-        None,
         active.user_id,
         "user_password_changed",
         serde_json::json!({"password_rotated": true}),
@@ -547,9 +434,8 @@ mod tests {
         let b = add("owner.b", None).unwrap();
         let staff = add("staff", Some(InstallationRole::Admin)).unwrap();
         assert!(matches!(add("owner.a", None), Err(Failure::Conflict)));
-        assert_eq!(a.memberships[0]["role"], "operator");
-        assert_eq!(a.memberships[0]["personal"], true);
-        assert_eq!(staff.memberships, serde_json::json!([]));
+        assert_eq!(staff.installation_role.as_deref(), Some("admin"));
+        assert!(serde_json::to_value(&a)?.get("memberships").is_none());
         let log_in = |db: &mut postgres::Client, name: &str, management| -> Result<Login> {
             let mut tx = db.transaction()?;
             let result = login(&mut tx, name, &password, management)?;
@@ -561,35 +447,30 @@ mod tests {
         assert!(matches!(log_in(&mut db, "owner.a", true)?, Login::Rejected));
         let Login::Managed(cookie) = log_in(&mut db, "owner.a", false)? else { panic!("login") };
         let key = auth::session_hash(cookie);
-        let a_scope = current(&key)?.unwrap().project.unwrap();
-        let b_scope = b.memberships[0]["project_id"].as_str().unwrap();
-        assert!(super::super::project_accounts::valid_slug(&a_scope));
-        assert_ne!(a_scope, b_scope);
-        assert_ne!(a_scope, crate::jobs::DEFAULT_PROJECT);
-        assert!(change_project(&key, b_scope)?.is_none());
-        assert!(change_project(&key, crate::jobs::DEFAULT_PROJECT)?.is_none());
-        assert!(membership(a.id, &a_scope, None, a.version, Some(admin)).is_err());
-        assert!(membership(b.id, &a_scope, Some(ProjectRole::Operator), b.version, Some(admin)).is_err());
-        assert!(super::super::project_accounts::save(&a_scope, "other", &password).is_err());
-        assert_eq!(db.query_one(
-            "SELECT count(*) FROM vmotter.projects WHERE personal_owner_id IS NOT NULL", &[],
-        )?.get::<_, i64>(0), 2);
-        assert_eq!(db.query_one(
-            "SELECT name FROM vmotter.resource_owners WHERE id=$1", &[&a_scope],
-        )?.get::<_, String>(0), a.username);
-        let updated = membership(a.id, "default", Some(ProjectRole::Viewer), a.version, Some(admin)).unwrap();
+        let profile = serde_json::to_value(current(&key)?.unwrap())?;
+        assert_eq!(profile["user_id"], a.id.to_string());
+        assert!(profile.get("project").is_none() && profile.get("projects").is_none());
+        let scope = session(&mut db, &key)?.unwrap().storage_key.unwrap();
+        assert_eq!(scope, format!("u-{}", a.id.simple()));
+        let other = format!("u-{}", b.id.simple());
+        assert_ne!(scope, other);
+        // Old grants may survive upgrades. Neither a foreign personal key nor
+        // the installation administrator's key can become this user's scope.
+        db.execute(
+            "INSERT INTO vmotter.account_permissions VALUES
+                ('default',$1,'operator'),($2,$1,'operator')",
+            &[&a.id, &other],
+        )?;
+        let visible = db.query("SELECT project_id FROM vmotter.account_access WHERE user_id=$1", &[&a.id])?;
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].get::<_, String>(0), scope);
+        assert_eq!(session(&mut db, &key)?.unwrap().storage_key, Some(scope.clone()));
+        db.execute("UPDATE vmotter.account_sessions SET management=true WHERE user_id=$1", &[&a.id])?;
         assert!(current(&key)?.is_none());
-        let Login::Managed(cookie) = log_in(&mut db, "owner.a", false)? else { panic!("login") };
-        let key = auth::session_hash(cookie);
-        let active = current(&key)?.unwrap();
-        assert_eq!(active.project.as_deref(), Some(a_scope.as_str()));
-        assert_eq!(active.personal, active.project);
-        assert_eq!(active.projects.len(), 2);
-        let switched = auth::session_hash(change_project(&key, "default")?.unwrap());
-        assert!(current(&key)?.is_none());
-        assert!(current(&switched)?.unwrap().read_only);
-        membership(a.id, "default", None, updated.version, Some(admin)).unwrap();
-        assert!(current(&switched)?.is_none());
+        let Login::Managed(new_cookie) = log_in(&mut db, "owner.a", false)? else { panic!("login") };
+        assert_eq!(session(&mut db, &auth::session_hash(new_cookie))?.unwrap().storage_key, Some(scope.clone()));
+        db.execute("DELETE FROM vmotter.account_permissions WHERE project_id=$1 AND user_id=$2", &[&scope,&a.id])?;
+        assert!(matches!(log_in(&mut db, "owner.a", false)?, Login::Rejected));
         assert_eq!(installation_admin(&mut db)?, admin);
         Ok(())
     }

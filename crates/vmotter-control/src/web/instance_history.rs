@@ -284,7 +284,7 @@ pub(super) async fn history(
         .filter(|vm| config.instances.contains(vm))
         .ok_or(unavailable)?;
     let project = job.project_id;
-    if !crate::identity::project_accounts::valid_slug(&project) {
+    if !crate::identity::valid_slug(&project) {
         return Err(unavailable);
     }
     let sql = format!(

@@ -103,7 +103,7 @@ pub(crate) fn register(project: &str, name: &str, public_key: &str) -> Result<Re
     let mut db = crate::storage::connect()?;
     let mut tx = db.transaction()?;
     tx.query_one(
-        "SELECT id FROM vmotter.projects WHERE id=$1 FOR UPDATE",
+        "SELECT id FROM vmotter.account_keys WHERE id=$1 FOR UPDATE",
         &[&project],
     )?;
     let count: i64 = tx
@@ -134,7 +134,7 @@ pub(crate) fn remove(project: &str, id: Uuid) -> Result<bool> {
     let mut db = crate::storage::connect()?;
     let mut tx = db.transaction()?;
     tx.query_one(
-        "SELECT id FROM vmotter.projects WHERE id=$1 FOR UPDATE",
+        "SELECT id FROM vmotter.account_keys WHERE id=$1 FOR UPDATE",
         &[&project],
     )?;
     if tx.execute(

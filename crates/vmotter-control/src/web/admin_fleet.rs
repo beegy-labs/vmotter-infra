@@ -942,7 +942,7 @@ fn shared_supply(report: Option<&Value>) -> Result<Value> {
             json!({
                 "id": row.get::<_,String>("id"),
                 "name": row.get::<_,String>("name"),
-                "project": row.get::<_,String>("project_id"),
+                "owner_key": row.get::<_,String>("project_id"),
                 "desired": row.get::<_,i32>("desired_count"),
                 "provisioned": row.get::<_,i64>("provisioned"),
                 "ready": row.get::<_,Option<i64>>("confirmed_ready"),
@@ -974,7 +974,7 @@ fn shared_supply(report: Option<&Value>) -> Result<Value> {
                 project += 1;
             }
         }
-        json!({"project":project, "total":total})
+        json!({"shared":project, "total":total})
     });
     Ok(json!({"masters":masters,"groups":groups,"active_groups":active.count(),
         "managed_workers":{"ready":ready_workers,"desired":desired_workers}, "running_pods":running_pods}))

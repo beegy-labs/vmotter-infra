@@ -8,7 +8,7 @@
   let pending = $state(true);
   let error = $state('');
   let saved = $state(false);
-  const path = $derived(vpc ? `/api/kubernetes/project/vpcs/${encodeURIComponent(vpc)}/internet` : '/api/kubernetes/project/internet');
+  const path = $derived(vpc ? `/api/kubernetes/account/vpcs/${encodeURIComponent(vpc)}/internet` : '/api/kubernetes/account/internet');
 
   async function load() {
     pending = true;

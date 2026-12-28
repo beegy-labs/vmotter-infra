@@ -29,7 +29,7 @@ export function createLaunchModel(api, navigate, refresh, workspace) {
 
   async function create(event) {
     event.preventDefault();
-    if (receipt || workspace.busy || !selectedTemplate || (workspace.projectUser && !subnetId) || !canSubmit) return;
+    if (receipt || workspace.busy || !selectedTemplate || (workspace.consoleUser && !subnetId) || !canSubmit) return;
     workspace.busy = true;
     workspace.error = '';
     const publish = !subnetId && !internalOnly && publishHttp && workspace.domainSettings?.cloudflare_enabled && workspace.domainSettings.public_vm_https;

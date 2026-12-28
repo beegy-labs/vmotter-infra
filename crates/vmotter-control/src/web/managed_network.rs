@@ -35,11 +35,11 @@ pub(super) fn refresh_web_bridges(subnets: BTreeSet<Uuid>) {
     WEB_BRIDGE_REFRESH.enqueue(subnets);
 }
 
-pub(super) async fn project_quota(Path(project): Path<String>) -> Result<Json<Value>, ApiError> {
+pub(super) async fn account_quota(Path(project): Path<String>) -> Result<Json<Value>, ApiError> {
     task::spawn_blocking(move || -> Result<_, ApiError> {
         let mut db = crate::storage::connect().map_err(internal)?;
         if db
-            .query_opt("SELECT id FROM vmotter.projects WHERE id=$1", &[&project])
+            .query_opt("SELECT id FROM vmotter.account_keys WHERE id=$1", &[&project])
             .map_err(internal)?
             .is_none()
         {
@@ -53,7 +53,7 @@ pub(super) async fn project_quota(Path(project): Path<String>) -> Result<Json<Va
     .map_err(internal)?
 }
 
-pub(super) async fn update_project_quota(
+pub(super) async fn update_account_quota(
     Path(project): Path<String>,
     Json(limits): Json<crate::compute::quota::Limits>,
 ) -> Result<StatusCode, ApiError> {

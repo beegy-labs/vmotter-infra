@@ -5,6 +5,7 @@ use serde_json::json;
 
 #[derive(Default, Deserialize)]
 pub(super) struct ReportQuery {
+    #[serde(rename = "owner")]
     project: Option<String>,
     cluster: Option<String>,
     group: Option<Uuid>,
@@ -117,7 +118,7 @@ mod tests {
         crate::storage::initialize()?;
         let mut db = crate::storage::connect()?;
         db.batch_execute(
-            "INSERT INTO vmotter.projects(id,owner) VALUES ('alice','alice'),('bob','bob');
+            "INSERT INTO vmotter.account_keys(id,owner) VALUES ('alice','alice'),('bob','bob');
              INSERT INTO vmotter.worker_releases(id,spec) VALUES ('test','{}');
              INSERT INTO vmotter.worker_group(id,display_name,project_id,release_id,desired_count,retirement_requested_at)
              VALUES ('alice-one','web','alice','test',0,now()), ('alice-two','db','alice','test',0,now()),

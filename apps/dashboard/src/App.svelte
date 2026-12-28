@@ -18,8 +18,8 @@
   import Account from './features/identity/Account.svelte';
   import CpuAllocation from './features/fleet/CpuAllocation.svelte';
   import { request } from './shared/api/client.js';
-  import ProjectConnectivity from "./features/networking/ProjectConnectivity.svelte";
-  import ProjectInternet from "./features/networking/ProjectInternet.svelte";
+  import AccountConnectivity from "./features/networking/AccountConnectivity.svelte";
+  import AccountInternet from "./features/networking/AccountInternet.svelte";
   import { onMount, tick } from 'svelte';
   import { initialLocale, locales, rememberLocale, translate } from './i18n.js';
   import CloudflareDns from './features/networking/CloudflareDns.svelte';
@@ -58,9 +58,9 @@
   let accountReadOnly = $state(false);
   let managedAccount = $state(false);
   let readOnly = $derived(role === 'viewer' || accountReadOnly);
-  let projectUser = $derived(role === 'project');
+  let consoleUser = $derived(role === 'console');
   let observing = $derived(ui?.surface !== 'console');
-  let computing = $derived((!readOnly || projectUser) && ui?.surface !== 'admin');
+  let computing = $derived((!readOnly || consoleUser) && ui?.surface !== 'admin');
   let management = $derived(!readOnly && observing);
   let adminSurface = $derived(ui?.surface === 'admin');
   let t = $derived.by(() => {
@@ -236,7 +236,7 @@
     accountReadOnly = !!session.read_only;
     managedAccount = !!session.managed;
     readWorkspacePage();
-    if (projectUser) {
+    if (consoleUser) {
       [instances, domainSettings] = await Promise.all([api('/api/instances'), api('/api/load-balancers/options')]);
       connected = true;
       if (!routeDenied) loadPage(page);
@@ -403,7 +403,7 @@
   async function openSsh(instance) {
     try {
       SshTerminal ??= (await import('./features/identity/SshTerminal.svelte')).default;
-      if (connected && page === 'instance-detail' && networkInstanceId === instance.id && !projectUser && !readOnly) sshInstance = instance;
+      if (connected && page === 'instance-detail' && networkInstanceId === instance.id && !consoleUser && !readOnly) sshInstance = instance;
     } catch (failure) {
       error = failure.message;
     }
@@ -442,13 +442,13 @@
 
   function readWorkspacePage() {
     const params = new URLSearchParams(window.location.search);
-    const destination = workspacePage(params, ui.surface, readOnly, projectUser, managedAccount);
+    const destination = workspacePage(params, ui.surface, readOnly, consoleUser, managedAccount);
     page = destination.page;
     routeDenied = destination.denied;
     if (routeDenied) return;
     if (page === 'instance-detail') networkInstanceId = params.get('instance');
-    if (!projectUser && observing && hasMonitorRoute(page)) monitorPageFromUrl();
-    if (!projectUser && observing && params.get('area') === 'manage') managementPageFromUrl();
+    if (!consoleUser && observing && hasMonitorRoute(page)) monitorPageFromUrl();
+    if (!consoleUser && observing && params.get('area') === 'manage') managementPageFromUrl();
   }
 
   function restoreMonitorPage() {
@@ -502,7 +502,7 @@
     const url = new URL(window.location.href);
     const scopeKeys = ['view', 'status', 'q', 'cluster', 'region', 'workload', 'node', 'nodeCluster', 'network', 'vpc', 'subnet', 'port', 'host', 'event', 'layout', 'worker', 'zone', 'site', 'role', 'state', 'offset', 'limit', 'pod', 'tab', 'instance'];
     const area = consoleArea(destination === 'instance-detail' || destination === 'launch' ? 'instances' : destination);
-    if ((computing || projectUser) && area) {
+    if ((computing || consoleUser) && area) {
       for (const key of scopeKeys) url.searchParams.delete(key);
       url.searchParams.set('area', area);
       url.searchParams.set('view', destination);
@@ -650,7 +650,7 @@
 
   const workspace = {
     get page() { return page; },
-    get projectUser() { return projectUser; },
+    get consoleUser() { return consoleUser; },
     set page(value) { page = value; },
     get connected() { return connected; },
     get domainSettings() { return domainSettings; },
@@ -751,7 +751,7 @@
     </form>
   </main>
 {:else}
-  <Workspace surface={ui.surface} {readOnly} {projectUser} {managedAccount} {page} titles={pageTitles} select={selectAndFocusWorkspace} {t} {signOut} {busy} {languagePicker} {routeDenied} {deniedView}>
+  <Workspace surface={ui.surface} {readOnly} {consoleUser} {managedAccount} {page} titles={pageTitles} select={selectAndFocusWorkspace} {t} {signOut} {busy} {languagePicker} {routeDenied} {deniedView}>
       {#if error}<p class="error" role="alert">{t(error, { min: passwordMin, max: passwordMax })}</p>{/if}
       {#if page === 'instances' || (page === 'launch' && launch.receipt)}
         <PageHeader class={page === 'instances' ? 'instance-heading' : ''}>
@@ -849,9 +849,9 @@
           {#key chosenMetricVM.id}<InstanceMetrics monitorCapabilities={ui?.monitor_capabilities} windows={ui?.history_windows_hours} id={chosenMetricVM.id} {api} {t} standalone />{/key}
         {:else}<p class="empty muted">{t('No instances yet.')}</p>{/if}
       {:else if page === 'instance-detail'}
-        <InstanceDetails allowSsh={!projectUser} {api} {t} {ui} {networkInstance} {networkInstanceId} {navigate} {refresh} {openSsh} {askDelete} {busy} />
+        <InstanceDetails allowSsh={!consoleUser} {api} {t} {ui} {networkInstance} {networkInstanceId} {navigate} {refresh} {openSsh} {askDelete} {busy} />
       {:else if page === 'launch'}
-        <LaunchInstance managedOnly={projectUser} {t} {busy} create={launch.create} {vmNameMax} {vmNamePattern} templates={launch.templates} {error} loadTemplates={launch.loadTemplates} launchKeySettings={launch.launchKeySettings} {openLaunchKeys} {domainSettings} selectedTemplate={launch.selectedTemplate} subnets={launch.subnets} bind:subnetId={launch.subnetId} {dnsNamespace} back={() => navigate('instances')} canSubmit={launch.canSubmit} resetRequest={launch.resetRequest} bind:method={launch.method} bind:keyId={launch.keyId} bind:name={launch.name} bind:templateId={launch.templateId} bind:internalOnly={launch.internalOnly} bind:publishHttp={launch.publishHttp} bind:publicHttpPort={launch.publicHttpPort} />
+        <LaunchInstance managedOnly={consoleUser} {t} {busy} create={launch.create} {vmNameMax} {vmNamePattern} templates={launch.templates} {error} loadTemplates={launch.loadTemplates} launchKeySettings={launch.launchKeySettings} {openLaunchKeys} {domainSettings} selectedTemplate={launch.selectedTemplate} subnets={launch.subnets} bind:subnetId={launch.subnetId} {dnsNamespace} back={() => navigate('instances')} canSubmit={launch.canSubmit} resetRequest={launch.resetRequest} bind:method={launch.method} bind:keyId={launch.keyId} bind:name={launch.name} bind:templateId={launch.templateId} bind:internalOnly={launch.internalOnly} bind:publishHttp={launch.publishHttp} bind:publicHttpPort={launch.publicHttpPort} />
       {:else if management && ['vks-admin', 'vks-hosts', 'vks-quotas', 'vks-cleanup'].includes(page)}
         <PageHeader><h1>{t('Managed VKS administration')}</h1></PageHeader>
         {#if page === 'vks-admin'}
@@ -952,8 +952,8 @@
       {:else if page === 'nodes'}
         <CpuAllocation {t} {api} {ui} {management} bind:error />
       {:else if page === 'connectivity'}
-        <ProjectConnectivity {api} {t} />
-        {#if computing}<ProjectInternet {api} {t} />{/if}
+        <AccountConnectivity {api} {t} />
+        {#if computing}<AccountInternet {api} {t} />{/if}
       {:else if page === 'balancer-traffic' && computing}
         <BalancerTraffic
           settings={hostname => { navigate('load-balancers'); balancers.selectedPool = hostname; }} {t} {api} {ui} pool={balancers.pool} loadBalancers={balancers.loadBalancers} bind:selectedPool={balancers.selectedPool} />
@@ -1003,8 +1003,8 @@
       {:else if page === 'patch-notes' && management}
         {@render deferredView(() => import('./features/patch-notes/PatchNotes.svelte'), { api, t })}
       {:else if page === 'account' || page === 'profile'}
-        <Account {api} {t} managed={managedAccount} surface={ui.surface} {projectUser} {changePassword} {passwordMax} {passwordMin} {busy} bind:currentPassword bind:newPassword bind:confirmPassword />
-        {#if page === 'account' && management && !projectUser && ui.managed_accounts}<ManagedUsers {api} {t} {passwordMin} {passwordMax} />{/if}
+        <Account {api} {t} managed={managedAccount} surface={ui.surface} {changePassword} {passwordMax} {passwordMin} {busy} bind:currentPassword bind:newPassword bind:confirmPassword />
+        {#if page === 'account' && management && !consoleUser && ui.managed_accounts}<ManagedUsers {api} {t} {passwordMin} {passwordMax} />{/if}
       {:else}
         <PageHeader>
           <div><h1>{t("Access rules")}</h1><p class="muted">{t("Connect to VMs through a web hostname or a public TCP endpoint.")}</p></div>

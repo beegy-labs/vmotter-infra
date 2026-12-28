@@ -622,7 +622,7 @@ mod tests {
         runtime.block_on(refresh(&BTreeSet::new()))?;
         let mut db = crate::storage::connect()?;
         db.batch_execute(
-            "INSERT INTO vmotter.projects(id,owner) VALUES ('alias-test','alias-test');
+            "INSERT INTO vmotter.account_keys(id,owner) VALUES ('alias-test','alias-test');
              INSERT INTO vmotter.users(username,password_hash) VALUES ('alias-test','unused');
              INSERT INTO vmotter.network_regions(name) VALUES ('alias-test');
              INSERT INTO vmotter.vpcs(project_id,region_id,name)

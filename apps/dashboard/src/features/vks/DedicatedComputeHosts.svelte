@@ -32,7 +32,7 @@
       const { policies } = await api('/api/settings/vks/quotas');
       zones = policies.filter(row => row.scope === 'zone' && row.target);
       selected = null;
-      registration = { name: '', project_id: owners.length === 1 ? owners[0].id : '',
+      registration = { name: '', owner_key: owners.length === 1 ? owners[0].id : '',
         zone_id: zones.length === 1 ? zones[0].target : '', machine_id: '', management_address: '', host_key_fingerprint: '' };
     });
   }
@@ -57,10 +57,10 @@
       const matches = [];
       let next;
       do {
-        const query = new URLSearchParams({ search: row.project_id });
+        const query = new URLSearchParams({ search: row.owner_key });
         if (next) query.set('after', next);
         const page = await api('/api/settings/vks/clusters?' + query);
-        matches.push(...page.items.filter(item => item.project === row.project_id && item.state === 'ready'));
+        matches.push(...page.items.filter(item => item.owner_key === row.owner_key && item.state === 'ready'));
         next = page.next;
       } while (next);
       clusters = matches;
@@ -113,7 +113,7 @@
         <label>{t('Host name')}
           <input bind:value={registration.name} required maxlength="63" pattern="[a-z][a-z0-9\-]*" placeholder="worker-eu-01" autocomplete="off" spellcheck="false" />
         </label>
-        <OwnerSelect {owners} {t} bind:value={registration.project_id} disabled={busy} />
+        <OwnerSelect {owners} {t} bind:value={registration.owner_key} disabled={busy} />
         <label>{t('Zone')} <select bind:value={registration.zone_id} required>
           <option value="">{t('Select placement')}</option>
           {#each zones as zone (zone.target)}<option value={zone.target}>{zone.parent} / {zone.label}</option>{/each}
@@ -153,7 +153,7 @@
         <tbody>
           {#each rows as row (row.id)}
             <tr>
-              <th scope="row">{row.name}<div class="muted">{ownerName(owners, row.project_id, t)}</div></th>
+              <th scope="row">{row.name}<div class="muted">{ownerName(owners, row.owner_key, t)}</div></th>
               <td>{row.region} / {row.zone}<div class="muted">{row.management_address}</div></td>
               <td>
                 {row.cluster_id ? t('Preflight reserved') + ' · ' + row.cluster_name : t('Verification required')}

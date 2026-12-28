@@ -78,7 +78,7 @@ fn access_target(
                 h.host_key_fingerprint,c.kubernetes_version,h.revision,c.api_hostname,c.control_plane_ca_fingerprint,
                 m.role,op.attempts,c.web_hostname
          FROM vmotter.vks_clusters c
-         JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.user_id=$3
+         JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.user_id=$3
          JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
          JOIN vmotter.vks_control_plane_reservations r ON r.cluster_id=c.id
          JOIN vmotter.vks_control_plane_hosts h ON h.id=r.host_id AND h.state='eligible'
@@ -236,7 +236,7 @@ pub(super) async fn credentials(
                 ORDER BY requested_at DESC,id LIMIT 50
              ) a),'[]'::jsonb)
              FROM vmotter.vks_clusters c
-             JOIN vmotter.project_members m ON m.project_id=c.project_id AND m.user_id=$3
+             JOIN vmotter.account_access m ON m.project_id=c.project_id AND m.user_id=$3
              JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
              WHERE c.id=$1 AND c.project_id=$2 AND c.kind='managed'",
             &[&cluster,&project,&user],
@@ -339,7 +339,7 @@ fn claim_invalid_member(db: &mut Client) -> Result<Option<(Target, Uuid, Uuid)>>
                 h.revision,c.api_hostname,c.control_plane_ca_fingerprint,p.role,op.attempts,p.principal_id
             FROM vmotter.vks_api_credentials p
             JOIN vmotter.users u ON u.id=p.principal_id
-            LEFT JOIN vmotter.project_members m ON m.user_id=p.principal_id AND m.project_id=p.project_id
+            LEFT JOIN vmotter.account_access m ON m.user_id=p.principal_id AND m.project_id=p.project_id
             JOIN vmotter.vks_clusters c ON c.id=p.cluster_id AND c.project_id=p.project_id AND c.generation=p.cluster_generation
             JOIN vmotter.vks_cluster_operations op ON op.cluster_id=c.id AND op.generation=c.generation AND op.state='succeeded'
             JOIN vmotter.vks_control_plane_reservations r ON r.cluster_id=c.id
@@ -509,7 +509,7 @@ pub(super) fn verify_access_membership(
     let snap = access_target(db, cluster, "alice", user)?.expect("owner can request access");
     assert!(access_target(db, cluster, "other", user)?.is_none());
     db.execute(
-        "UPDATE vmotter.project_members SET role='viewer' WHERE project_id='alice' AND user_id=$1",
+        "UPDATE vmotter.account_permissions SET role='viewer' WHERE project_id='alice' AND user_id=$1",
         &[&other],
     )?;
     let viewer =
@@ -521,11 +521,11 @@ pub(super) fn verify_access_membership(
          VALUES ($1,$2,'alice',$3,1,'operator')", &[&credential,&cluster,&user],
     )?;
     db.execute(
-        "UPDATE vmotter.project_members SET role='viewer' WHERE project_id='alice' AND user_id=$1",
+        "UPDATE vmotter.account_permissions SET role='viewer' WHERE project_id='alice' AND user_id=$1",
         &[&user],
     )?;
     assert!(finalize(db, &snap, user, credential, 2000).is_err());
-    db.execute("UPDATE vmotter.project_members SET role='operator' WHERE project_id='alice' AND user_id=$1", &[&user])?;
+    db.execute("UPDATE vmotter.account_permissions SET role='operator' WHERE project_id='alice' AND user_id=$1", &[&user])?;
     finalize(db, &snap, user, credential, 2000)?;
     assert_eq!(
         db.query_one(
@@ -541,11 +541,11 @@ pub(super) fn verify_access_membership(
         &[&credential],
     )?;
     assert!(claim_invalid_member(db)?.is_none());
-    db.execute("UPDATE vmotter.project_members SET role='viewer' WHERE project_id='alice' AND user_id=$1", &[&user])?;
+    db.execute("UPDATE vmotter.account_permissions SET role='viewer' WHERE project_id='alice' AND user_id=$1", &[&user])?;
     let (target, claimed, principal) = claim_invalid_member(db)?.expect("downgrade revokes active operator token");
     assert_eq!((target.cluster_id,claimed,principal),(cluster,credential,user));
     assert!(claim_invalid_member(db)?.is_none());
-    db.execute("UPDATE vmotter.project_members SET role='operator' WHERE project_id='alice' AND user_id=$1", &[&user])?;
+    db.execute("UPDATE vmotter.account_permissions SET role='operator' WHERE project_id='alice' AND user_id=$1", &[&user])?;
     Ok(())
 }
 

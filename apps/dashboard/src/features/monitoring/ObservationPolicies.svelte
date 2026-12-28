@@ -13,7 +13,7 @@
 
   let resourceType = $state('instance');
   let id = $state('');
-  let project = $state('default');
+  let ownerKey = $state('default');
   let owners = $state([]);
   let metrics = $state('legacy');
   let history = $state('legacy');
@@ -44,7 +44,7 @@
     busy = true;
     status = '';
     try {
-      const input = new URLSearchParams({ resource_type: resourceType, resource_id: id.trim(), project_id: project.trim() });
+      const input = new URLSearchParams({ resource_type: resourceType, resource_id: id.trim(), owner_key: ownerKey.trim() });
       const { features } = await api('/api/monitor-capabilities?' + input.toString());
       if (generation !== loadGeneration) return;
       metrics = features.metrics;
@@ -94,13 +94,13 @@
         <option value="load_balancer">{t('Load balancer')}</option>
       </select>
     </label>
-    <OwnerSelect {owners} {t} bind:value={project} onchange={() => { id = ''; changed(); }} disabled={busy} />
+    <OwnerSelect {owners} {t} bind:value={ownerKey} onchange={() => { id = ''; changed(); }} disabled={busy} />
     <label>{t('Resource ID')}
       <input bind:value={id} oninput={changed} list={resourceType === 'instance' ? 'observation-jobs' : undefined}
         required disabled={busy} />
     </label>
     <datalist id="observation-jobs">
-      {#each jobs.filter(job => (job.project_id ?? 'default') === project && job.status === 'succeeded' && !job.deletion_state) as job (job.id)}
+      {#each jobs.filter(job => (job.owner_key ?? 'default') === ownerKey && job.status === 'succeeded' && !job.deletion_state) as job (job.id)}
         <option value={job.id}>{job.name}</option>
       {/each}
     </datalist>

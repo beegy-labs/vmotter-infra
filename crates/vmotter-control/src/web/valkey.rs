@@ -66,7 +66,7 @@ fn member(
 ) -> Result<(), ApiError> {
     let allowed = tx
         .query_opt(
-            "SELECT m.role FROM vmotter.project_members m JOIN vmotter.users u ON u.id=m.user_id
+            "SELECT m.role FROM vmotter.account_access m JOIN vmotter.users u ON u.id=m.user_id
          WHERE m.project_id=$1 AND m.user_id=$2 AND u.enabled AND (NOT $3 OR m.role='operator')
          FOR SHARE OF m,u",
             &[&project, &actor, &write],
@@ -322,7 +322,7 @@ fn valkey_project_and_replay() -> Result<()> {
          SELECT v.id,z.id,v.region_id,'subnet','172.30.2.0/24' FROM v JOIN z USING (region_id) RETURNING id",&[])?.get(0);
     let actor:Uuid=tx.query_one("INSERT INTO vmotter.users(username,password_hash) VALUES ('test-operator','unused') RETURNING id",&[])?.get(0);
     tx.execute(
-        "INSERT INTO vmotter.project_members VALUES ('default',$1,'operator')",
+        "INSERT INTO vmotter.account_permissions VALUES ('default',$1,'operator')",
         &[&actor],
     )?;
     assert!(member(&mut tx, "default", actor, true).is_ok());
@@ -370,7 +370,7 @@ fn valkey_project_and_replay() -> Result<()> {
         StatusCode::NOT_FOUND
     );
     tx.execute(
-        "UPDATE vmotter.project_members SET role='viewer' WHERE user_id=$1",
+        "UPDATE vmotter.account_permissions SET role='viewer' WHERE user_id=$1",
         &[&actor],
     )?;
     assert!(member(&mut tx, "default", actor, true).is_err());
@@ -393,7 +393,7 @@ fn valkey_project_and_replay_domain_lifecycle() -> Result<()> {
          SELECT v.id,z.id,v.region_id,'test-b','172.30.3.0/24' FROM v JOIN z USING (region_id) RETURNING id",&[])?.get(0);
     let actor:Uuid=tx.query_one("INSERT INTO vmotter.users(username,password_hash) VALUES ('test-domain','unused') RETURNING id",&[])?.get(0);
     tx.execute(
-        "INSERT INTO vmotter.project_members VALUES ('default',$1,'operator')",
+        "INSERT INTO vmotter.account_permissions VALUES ('default',$1,'operator')",
         &[&actor],
     )?;
     let spec = RequestSpec {

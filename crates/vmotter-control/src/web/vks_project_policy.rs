@@ -48,7 +48,7 @@ pub(super) async fn eligible_vpcs(
             .into_iter()
             .filter_map(|row| {
                 let project = row.get::<_, String>(2);
-                crate::identity::project_accounts::valid_slug(&project).then(|| Vpc {
+                crate::identity::valid_slug(&project).then(|| Vpc {
                     id: row.get(0),
                     name: row.get(1),
                     project,

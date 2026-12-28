@@ -266,7 +266,7 @@
   {:else}
     <div class="evidence-form">
       <p class="muted">{t('These are the saved rules. Enforcement on the host has not been verified.')}</p>
-      {#if openManagement && data?.project_id === 'default'}
+      {#if openManagement && data?.owner_key === 'default'}
         <button class="secondary" type="button" onclick={() => openManagement(vpc)}>{t('Open in management')}</button>
       {/if}
     </div>

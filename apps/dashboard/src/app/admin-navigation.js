@@ -85,9 +85,9 @@ export const parentPage = {
   overview: 'vks', 'fleet-diagnostics': 'vks'
 };
 
-export function workspaceMenus(surface, readOnly, projectUser = false, managedAccount = false) {
+export function workspaceMenus(surface, readOnly, consoleUser = false, managedAccount = false) {
   const profile = managedAccount ? [[pageTitles.profile, 'profile']] : [];
-  if (projectUser) return {
+  if (consoleUser) return {
     manage: [
       ...(readOnly ? (managedAccount ? [['VKS', 'vks-access'], [pageTitles.registry, 'registry']] : []) : client.manage.filter(([, page]) => page !== 'connectivity')),
       ...profile
@@ -155,22 +155,22 @@ export function managementView(page) {
   return managementViews[page] ?? page;
 }
 
-export function workspacePage(params, surface, readOnly, projectUser, managedAccount) {
-  const menus = workspaceMenus(surface, readOnly, projectUser, managedAccount);
-  const fallback = projectUser && readOnly ? 'instance-metrics'
-    : !projectUser && (surface === 'admin' || readOnly) ? 'fleet' : 'instances';
+export function workspacePage(params, surface, readOnly, consoleUser, managedAccount) {
+  const menus = workspaceMenus(surface, readOnly, consoleUser, managedAccount);
+  const fallback = consoleUser && readOnly ? 'instance-metrics'
+    : !consoleUser && (surface === 'admin' || readOnly) ? 'fleet' : 'instances';
   const area = params.get('area');
   if (!area) return { page: fallback, denied: false };
 
   const view = params.get('view');
-  const consoleAccess = projectUser || surface === 'console' || (surface !== 'admin' && !readOnly);
+  const consoleAccess = consoleUser || surface === 'console' || (surface !== 'admin' && !readOnly);
   let destination;
   if (consoleAccess) {
-    const consoleView = view === 'worker-group' && (projectUser || surface === 'console') ? 'vks-access' : view;
+    const consoleView = view === 'worker-group' && (consoleUser || surface === 'console') ? 'vks-access' : view;
     const parent = parentPage[consoleView] ?? consoleView;
     if (consoleArea(parent) === area && consoleView !== 'balancer-form') destination = consoleView;
   }
-  if (!destination && !projectUser && surface !== 'console') {
+  if (!destination && !consoleUser && surface !== 'console') {
     destination = area === 'monitor' ? monitorRoute(params).page
       : area === 'manage' ? managementPage(view) : null;
   }

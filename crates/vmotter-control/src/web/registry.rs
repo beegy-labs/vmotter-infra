@@ -21,7 +21,7 @@ async fn run(
  let actor=user.0.0;
  let mut db=crate::storage::connect().map_err(internal)?;
  let mut tx=db.transaction().map_err(internal)?;
- let op:bool=tx.query_opt("SELECT m.role='operator' FROM vmotter.project_members m JOIN vmotter.users u ON u.id=m.user_id WHERE m.project_id=$1 AND m.user_id=$2 AND u.enabled FOR SHARE OF m,u",&[&project,&actor]).map_err(internal)?.ok_or(DENIED)?.get(0);
+ let op:bool=tx.query_opt("SELECT m.role='operator' FROM vmotter.account_access m JOIN vmotter.users u ON u.id=m.user_id WHERE m.project_id=$1 AND m.user_id=$2 AND u.enabled FOR SHARE OF m,u",&[&project,&actor]).map_err(internal)?.ok_or(DENIED)?.get(0);
  if write && !op{return Err(DENIED)}
  let out=f(&mut tx,&project,actor,op)?;
  tx.commit().map_err(internal)?;
@@ -74,7 +74,7 @@ pub(super) async fn update(
  }
  Change::Grant{repository,username,access}=>{
  let push=matches!(access,Access::Push);
- let row=tx.query_opt("SELECT m.user_id FROM vmotter.project_members m JOIN vmotter.users u ON u.id=m.user_id JOIN vmotter.registry_repositories r ON r.project_id=m.project_id WHERE r.project_id=$1 AND r.id=$2 AND u.username=$3 AND ($4 OR (u.enabled AND (NOT $5 OR m.role='operator'))) FOR UPDATE OF r FOR SHARE OF m,u",&[&p,&repository,&username,&matches!(access,Access::Remove),&push]).map_err(internal)?.ok_or(INVALID)?;
+ let row=tx.query_opt("SELECT m.user_id FROM vmotter.account_access m JOIN vmotter.users u ON u.id=m.user_id JOIN vmotter.registry_repositories r ON r.project_id=m.project_id WHERE r.project_id=$1 AND r.id=$2 AND u.username=$3 AND ($4 OR (u.enabled AND (NOT $5 OR m.role='operator'))) FOR UPDATE OF r FOR SHARE OF m,u",&[&p,&repository,&username,&matches!(access,Access::Remove),&push]).map_err(internal)?.ok_or(INVALID)?;
  let id:Uuid=row.get(0);
  tx.execute("DELETE FROM vmotter.registry_grants WHERE repository=$1 AND user_id=$2 AND ($3 OR can_push<>$4)",&[&repository,&id,&matches!(access,Access::Remove),&push]).map_err(internal)?;
  if !matches!(access,Access::Remove){
@@ -171,7 +171,7 @@ fn allowed(
     let hash = Sha256::digest(password.as_bytes()).to_vec();
     Ok(db.query_opt("SELECT 1 FROM vmotter.registry_tokens t
  JOIN vmotter.registry_grants g USING(repository,user_id)
- JOIN vmotter.project_members m USING(project_id,user_id)
+ JOIN vmotter.account_access m USING(project_id,user_id)
  JOIN vmotter.users u ON u.id=t.user_id
  JOIN vmotter.registry_repositories r ON r.id=t.repository
  WHERE t.id=$1 AND t.digest=$2 AND t.expires_at>now() AND u.enabled AND u.version=t.user_version
@@ -260,7 +260,7 @@ mod tests {
         let db=task::spawn_blocking(||->Result<_>{
  let mut db=crate::storage::connect()?;
  let id:Uuid=db.query_one("INSERT INTO vmotter.users(username,password_hash) VALUES ('vcr-test','unused') RETURNING id",&[])?.get(0);
- db.execute("INSERT INTO vmotter.project_members VALUES ('default',$1,'operator')",&[&id])?;
+ db.execute("INSERT INTO vmotter.account_permissions VALUES ('default',$1,'operator')",&[&id])?;
  Ok(id)
  }).await??;
         let scope = || Extension(auth::ProjectScope("default".to_owned()));
@@ -324,7 +324,7 @@ mod tests {
         let other = issue(scope(), actor(), cred(true)).await.unwrap().0;
         task::spawn_blocking(move || -> Result<()> {
             crate::storage::connect()?.execute(
-                "UPDATE vmotter.project_members SET role='viewer' WHERE user_id=$1",
+                "UPDATE vmotter.account_permissions SET role='viewer' WHERE user_id=$1",
                 &[&db],
             )?;
             Ok(())
@@ -334,7 +334,7 @@ mod tests {
         assert!(update(scope(), actor(), grant(Access::Push)).await.is_err());
         task::spawn_blocking(move || -> Result<()> {
             crate::storage::connect()?.execute(
-                "DELETE FROM vmotter.project_members WHERE user_id=$1",
+                "DELETE FROM vmotter.account_permissions WHERE user_id=$1",
                 &[&db],
             )?;
             Ok(())

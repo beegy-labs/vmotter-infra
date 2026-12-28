@@ -90,7 +90,7 @@ mod tests {
             .context("missing legacy schema boundary")?;
         before.batch_execute(legacy)?;
         before.batch_execute(
-            "INSERT INTO vmotter.projects(id,owner) VALUES ('alice','alice'),('bob','bob');
+            "INSERT INTO vmotter.account_keys(id,owner) VALUES ('alice','alice'),('bob','bob');
              INSERT INTO vmotter.worker_releases(id,spec) VALUES ('test','{}');
              INSERT INTO vmotter.worker_group(id,release_id,project_id,desired_count,display_name)
              VALUES ('a','test','alice',1,'web'),('b','test','bob',0,'web');
@@ -229,7 +229,7 @@ mod observation_tests {
         let mut client = connect()?;
         let original: Uuid = client
             .query_one(
-                "INSERT INTO vmotter.projects (id, owner) VALUES ('observation-test', 'test')
+                "INSERT INTO vmotter.account_keys (id, owner) VALUES ('observation-test', 'test')
              RETURNING observation_id",
                 &[],
             )?
@@ -237,26 +237,26 @@ mod observation_tests {
         initialize()?;
         let unchanged: Uuid = client
             .query_one(
-                "UPDATE vmotter.projects SET owner = 'second' WHERE id = 'observation-test'
+                "UPDATE vmotter.account_keys SET owner = 'second' WHERE id = 'observation-test'
              RETURNING observation_id",
                 &[],
             )?
             .get(0);
         assert_eq!(original, unchanged);
         let invalid = client.execute(
-            "UPDATE vmotter.projects SET observation_id = gen_random_uuid() WHERE id = 'observation-test'", &[],
+            "UPDATE vmotter.account_keys SET observation_id = gen_random_uuid() WHERE id = 'observation-test'", &[],
         ).unwrap_err();
         assert_eq!(
             invalid.code(),
             Some(&postgres::error::SqlState::CHECK_VIOLATION)
         );
         client.execute(
-            "DELETE FROM vmotter.projects WHERE id = 'observation-test'",
+            "DELETE FROM vmotter.account_keys WHERE id = 'observation-test'",
             &[],
         )?;
         let recreated: Uuid = client
             .query_one(
-                "INSERT INTO vmotter.projects (id, owner) VALUES ('observation-test', 'test')
+                "INSERT INTO vmotter.account_keys (id, owner) VALUES ('observation-test', 'test')
              RETURNING observation_id",
                 &[],
             )?

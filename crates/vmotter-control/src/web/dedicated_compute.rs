@@ -7,6 +7,7 @@ use std::net::Ipv4Addr;
 #[serde(deny_unknown_fields)]
 pub(super) struct Registration {
     name: String,
+    #[serde(rename = "owner_key")]
     project_id: String,
     zone_id: Uuid,
     machine_id: Uuid,
@@ -23,7 +24,7 @@ pub(super) struct Reservation {
 pub(super) async fn list() -> Result<Json<Vec<Value>>, ApiError> {
     task::spawn_blocking(|| -> Result<_, ApiError> {
         let rows = crate::storage::connect().map_err(internal)?.query(
-            "SELECT jsonb_build_object('id',h.id,'name',h.name,'project_id',h.project_id,
+            "SELECT jsonb_build_object('id',h.id,'name',h.name,'owner_key',h.project_id,
                      'region',region.name,'zone',zone.name,'management_address',host(h.management_address),
                      'cluster_id',r.cluster_id,'cluster_name',c.name,
                      'preflight',CASE WHEN r.preflight_cluster_generation=c.generation
@@ -287,13 +288,13 @@ mod tests {
         crate::storage::initialize()?;
         let mut db = crate::storage::connect()?;
         db.batch_execute(
-            "INSERT INTO vmotter.projects(id,owner) VALUES ('dedicated-a','a'),('dedicated-b','b');
+            "INSERT INTO vmotter.account_keys(id,owner) VALUES ('dedicated-a','a'),('dedicated-b','b');
              INSERT INTO vmotter.users(username,password_hash) VALUES ('dedicated-admin','test');
              INSERT INTO vmotter.network_regions(name) VALUES ('dedicated-region');
              INSERT INTO vmotter.network_zones(region_id,name)
              SELECT id,'dedicated-zone' FROM vmotter.network_regions WHERE name='dedicated-region';
              INSERT INTO vmotter.vpcs(project_id,region_id,name)
-             SELECT p.id,r.id,'vpc' FROM vmotter.projects p CROSS JOIN vmotter.network_regions r
+             SELECT p.id,r.id,'vpc' FROM vmotter.account_keys p CROSS JOIN vmotter.network_regions r
              WHERE p.id IN ('dedicated-a','dedicated-b') AND r.name='dedicated-region';
              INSERT INTO vmotter.vks_clusters
                 (kind,name,project_id,owner_user_id,region_id,vpc_id,kubernetes_version,desired_state,observed_state)

@@ -4,7 +4,7 @@ import { createFleetEventReader, createMonitorClient } from './monitor-client.js
 
 const grant = access_token => ({ access_token, expires_at: Date.now() / 1000 + 120, monitor_url: '/monitor/v1' });
 const policy = (revision, metrics = 'monitor', history = 'monitor') => ({
-  revision, project_id: 'vm-project', features: { metrics, history },
+  revision, owner_key: 'vm-owner', features: { metrics, history },
 });
 const options = { signal: new AbortController().signal };
 const response = (status, payload) => new Response(JSON.stringify(payload), { status });
@@ -14,7 +14,7 @@ test('monitor shares one token across simultaneous requests and sends no session
   const client = createMonitorClient(async (url, init) => {
     calls.push(url);
     if (url.startsWith('/api/monitor-capabilities')) return policy('1');
-    assert.deepEqual(JSON.parse(init.body), { project_id: 'vm-project', scopes: ['metrics:read', 'history:read'] });
+    assert.deepEqual(JSON.parse(init.body), { owner_key: 'vm-owner', scopes: ['metrics:read', 'history:read'] });
     return grant('test');
   }, 'job', true, () => {}, options.signal, async (url, init) => {
     assert.equal(init.credentials, 'omit');

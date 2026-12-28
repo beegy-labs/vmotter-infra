@@ -264,7 +264,7 @@ pub(super) async fn set_worker_group(
         return Err((StatusCode::BAD_REQUEST, message));
     }
     let scoped = project != jobs::DEFAULT_PROJECT;
-    if scoped && (input.subnet_id.is_none() || !crate::identity::project_accounts::valid_slug(&name)) {
+    if scoped && (input.subnet_id.is_none() || !crate::identity::valid_slug(&name)) {
         return Err((StatusCode::BAD_REQUEST, "Choose a worker group name and a VKS subnet."));
     }
     let placement = if let Some(subnet) = input.subnet_id {

@@ -8,6 +8,7 @@ use serde_json::json;
 enum Scope {
     Global,
     User,
+    #[serde(rename = "owner")]
     Project,
     Region,
     Vpc,
@@ -50,7 +51,7 @@ impl Scope {
             Self::Project => {
                 return Ok(tx
                     .query_opt(
-                        "SELECT id FROM vmotter.projects WHERE id=$1 FOR KEY SHARE",
+                        "SELECT id FROM vmotter.account_keys WHERE id=$1 FOR KEY SHARE",
                         &[&target],
                     )?
                     .is_some());
@@ -208,7 +209,7 @@ mod tests {
         let mut db = crate::storage::connect()?;
         db.batch_execute(
             "CREATE SEQUENCE quota_test_ip;
-             INSERT INTO vmotter.projects(id,owner) VALUES ('alice','alice');
+             INSERT INTO vmotter.account_keys(id,owner) VALUES ('alice','alice');
              INSERT INTO vmotter.users(username,password_hash) VALUES ('alice','test');
              INSERT INTO vmotter.network_regions(name) VALUES ('lab');
              INSERT INTO vmotter.network_zones(region_id,name)

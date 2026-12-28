@@ -1,8 +1,8 @@
 <script>
   import { workspaceMenus, parentPage } from './admin-navigation.js';
 
-  let { surface, readOnly, projectUser = false, managedAccount = false, page, titles, select, t, signOut, busy, languagePicker, routeDenied, deniedView, children } = $props();
-  let menus = $derived(workspaceMenus(surface, readOnly, projectUser, managedAccount));
+  let { surface, readOnly, consoleUser = false, managedAccount = false, page, titles, select, t, signOut, busy, languagePicker, routeDenied, deniedView, children } = $props();
+  let menus = $derived(workspaceMenus(surface, readOnly, consoleUser, managedAccount));
   let current = $derived(parentPage[page] ?? page);
   function findGroup(groups, target) {
     return groups.find(([, ...items]) => items.includes(target));
@@ -15,7 +15,7 @@
   let remembered = {};
   let product = $derived(surface === 'admin' ? 'Infra / Admin'
     : surface === 'console' ? 'Infra / Console' : 'Infra');
-  let accountRole = $derived(projectUser || readOnly ? 'User' : 'Administrator');
+  let accountRole = $derived(consoleUser || readOnly ? 'User' : 'Administrator');
   const menuNumber = index => String(index + 1).padStart(2, '0');
   const labels = { manage: 'Manage', monitor: 'Monitor' };
 

@@ -47,6 +47,7 @@ impl Mode {
 
 #[derive(Deserialize)]
 pub(super) struct CapabilitiesQuery {
+    #[serde(rename = "owner_key")]
     project_id: Option<String>,
     resource_id: Option<Uuid>,
     resource_type: Option<ResourceType>,
@@ -84,7 +85,7 @@ pub(super) async fn capabilities(
         .project_id
         .unwrap_or_else(|| default_project.to_owned());
     let missing = (StatusCode::NOT_FOUND, "Monitor resource unavailable.");
-    if role == Role::Project && project_id != default_project {
+    if role == Role::Console && project_id != default_project {
         return Err(missing);
     }
     let features = if matches!(query.resource_type, Some(ResourceType::LoadBalancer)) {
@@ -171,7 +172,7 @@ pub(super) async fn capabilities(
         let project = project_id.clone();
         let exists = task::spawn_blocking(move || -> Result<bool> {
             Ok(crate::storage::connect()?
-                .query_opt("SELECT 1 FROM vmotter.projects WHERE id=$1", &[&project])?
+                .query_opt("SELECT 1 FROM vmotter.account_keys WHERE id=$1", &[&project])?
                 .is_some())
         })
         .await
@@ -205,7 +206,7 @@ pub(super) async fn capabilities(
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({
-            "project_id": project_id, "revision": revision, "features": features, "overrides": {},
+            "owner_key": project_id, "revision": revision, "features": features, "overrides": {},
         })),
     ))
 }
@@ -326,7 +327,7 @@ pub(super) async fn update_balancer(
             "SELECT vmotter.append_observation_journal('audit',p.observation_id,b.id,
                  'balancer_observation_policy_changed',NULL,
                  jsonb_build_object('actor_id',$2::uuid,'after',jsonb_build_object('traffic',s.mode,'direct_edge',s.direct_edge)))
-             FROM vmotter.load_balancer_identities b JOIN vmotter.projects p ON p.id=b.project_id
+             FROM vmotter.load_balancer_identities b JOIN vmotter.account_keys p ON p.id=b.project_id
              JOIN vmotter.observation_balancer_policy s ON s.balancer_id=b.id WHERE b.id=$1",
             &[&id, &actor],
         )?;

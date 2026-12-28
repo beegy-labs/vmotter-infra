@@ -360,7 +360,7 @@ pub(super) async fn cancel_rollout(
     task::spawn_blocking(move || -> Result<_,ApiError> {
         let changed = crate::storage::connect().map_err(internal)?.execute(
             "UPDATE vmotter.vks_managed_worker_rollouts w SET state='cancelled',updated_at=now()
-             FROM vmotter.vks_worker_groups g JOIN vmotter.project_members m ON m.project_id=g.project_id AND m.role='operator'
+             FROM vmotter.vks_worker_groups g JOIN vmotter.account_access m ON m.project_id=g.project_id AND m.role='operator'
              JOIN vmotter.users u ON u.id=m.user_id AND u.enabled
              WHERE w.id=$1 AND w.cluster_id=$2 AND w.group_id=g.id AND g.cluster_id=w.cluster_id AND ($3::text IS NULL OR g.name=$3) AND g.project_id=$4 AND m.user_id=$5
                AND w.state IN ('waiting','cancelled') AND w.replacement IS NULL",
@@ -483,9 +483,9 @@ mod rollout_tests {
         crate::storage::initialize()?;
         let mut db = crate::storage::connect()?;
         db.batch_execute(
-            "INSERT INTO vmotter.projects(id,owner) VALUES ('rollout','rollout');
+            "INSERT INTO vmotter.account_keys(id,owner) VALUES ('rollout','rollout');
              INSERT INTO vmotter.users(username,password_hash) VALUES ('rollout','fixture');
-             INSERT INTO vmotter.project_members(project_id,user_id,role)
+             INSERT INTO vmotter.account_permissions(project_id,user_id,role)
                  SELECT 'rollout',id,'operator' FROM vmotter.users WHERE username='rollout';
              INSERT INTO vmotter.network_regions(name) VALUES ('rollout');
              INSERT INTO vmotter.network_zones(region_id,name)

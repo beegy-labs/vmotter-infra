@@ -22,8 +22,7 @@ test('cluster and access screens use account terminology in every language', () 
     for (const key of ['Resource owner', 'Console user', 'No managed VKS clusters yet.',
       'This account cannot create clusters.', 'You have reached your cluster limit.',
       'Waiting for VKS worker approval', 'Shared Kubernetes access is not configured.',
-      'Pod internet control is not configured.', 'Shared account not found.',
-      'Use a valid shared account, username, and password.']) {
+      'Pod internet control is not configured.']) {
       assert.ok(messages[key], `${language} / ${key}`);
     }
     assert.doesNotMatch(JSON.stringify(messages), /\bprojects?\b|프로젝트|プロジェクト|项目/i);

@@ -264,17 +264,6 @@ pub(super) fn epoch_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-fn account_id(installation: Uuid, role: AccountRole, project: Option<Uuid>) -> Uuid {
-    match role {
-        AccountRole::Admin => crate::identity::auth::legacy_admin_id(installation),
-        AccountRole::Viewer => derive_id(b"monitor:legacy-viewer:", installation.as_bytes()),
-        AccountRole::Project => derive_id(
-            b"monitor:legacy-project:",
-            project.expect("project session").as_bytes(),
-        ),
-    }
-}
-
 fn read_scopes() -> BTreeSet<Scope> {
     [
         Scope::Metrics,
@@ -313,7 +302,7 @@ fn parse_role(value: &str) -> AccountRole {
     match value {
         "admin" => AccountRole::Admin,
         "viewer" => AccountRole::Viewer,
-        _ => AccountRole::Project,
+        _ => AccountRole::Console,
     }
 }
 
@@ -324,15 +313,8 @@ pub(super) const SESSION_ROWS: &str = "
     SELECT 'viewer'::text, token_hash, NULL::uuid, expires_at, NULL::uuid, 1::bigint
     FROM vmotter.viewer_sessions WHERE credential_fingerprint=$1
     UNION ALL
-    SELECT 'project'::text, session.token_hash, project.observation_id, session.expires_at, u.id, coalesce(u.version,1)
-    FROM vmotter.project_sessions session JOIN vmotter.projects project ON project.id=session.project_id
-    LEFT JOIN vmotter.users u ON u.legacy_project=project.id
-    UNION ALL
-    SELECT CASE WHEN s.project_id IS NOT NULL THEN 'project' ELSE u.installation_role END,
-           s.token_hash,p.observation_id,s.expires_at,u.id,u.version
-    FROM vmotter.user_sessions s JOIN vmotter.users u ON s.user_id=u.id
-    LEFT JOIN vmotter.projects p ON p.id=s.project_id
-    WHERE u.enabled AND (p.id IS NOT NULL OR u.installation_role IS NOT NULL)";
+    SELECT coalesce(installation_role,'console'),token_hash,observation_id,expires_at,user_id,version
+    FROM vmotter.authenticated_accounts";
 
 impl Master {
     async fn current(&self, now: u64) -> Result<Arc<Policy>, StatusCode> {
@@ -388,9 +370,12 @@ impl Master {
             let project: Option<Uuid> = row.get(2);
             let valid_until_ms: i64 = row.get(3);
             let grant = SessionGrant {
-                user_id: row
-                    .get::<_, Option<Uuid>>(4)
-                    .unwrap_or_else(|| account_id(installation_id, role, project)),
+                user_id: match (row.get::<_, Option<Uuid>>(4), role) {
+                    (Some(id), _) => id,
+                    (None, AccountRole::Admin) => crate::identity::auth::legacy_admin_id(installation_id),
+                    (None, AccountRole::Viewer) => derive_id(b"monitor:legacy-viewer:", installation_id.as_bytes()),
+                    (None, AccountRole::Console) => anyhow::bail!("missing console identity"),
+                },
                 permission_version: u64::try_from(row.get::<_, i64>(5))?,
                 valid_until_ms: valid_until_ms.try_into()?,
                 installation: installation_scopes(role, self.audit_read),
@@ -423,7 +408,7 @@ impl Master {
         let balancers: HashMap<Uuid, Uuid> = tx
             .query(
                 "SELECT b.id,p.observation_id FROM vmotter.load_balancer_identities b
-             JOIN vmotter.projects p ON p.id=b.project_id
+             JOIN vmotter.account_keys p ON p.id=b.project_id
              JOIN vmotter.observation_balancer_policy policy ON policy.balancer_id=b.id AND policy.mode='monitor'",
                 &[],
             )?
@@ -458,7 +443,7 @@ impl Master {
         }
         let traffic_targets = tx.query(
             "SELECT b.id,p.observation_id,b.hostname,policy.direct_since_ms
-             FROM vmotter.load_balancer_identities b JOIN vmotter.projects p ON p.id=b.project_id
+             FROM vmotter.load_balancer_identities b JOIN vmotter.account_keys p ON p.id=b.project_id
              JOIN vmotter.observation_balancer_policy policy ON policy.balancer_id=b.id
              WHERE policy.direct_edge AND policy.mode IN ('shadow','monitor') AND policy.direct_since_ms IS NOT NULL",
             &[],
@@ -638,7 +623,7 @@ impl Master {
         let rows = tx.query(
             "SELECT j.id, j.result->>'id', p.observation_id, j.host, coalesce(f.metrics_mode='monitor',f.metrics), coalesce(f.history_mode='monitor',f.history), f.store_metrics, f.store_serial, f.store_raw_serial
              FROM vmotter.observation_instance_policy f JOIN vmotter.jobs j ON f.job_id=j.id
-             JOIN vmotter.projects p ON j.project_id=p.id
+             JOIN vmotter.account_keys p ON j.project_id=p.id
              WHERE (f.store_metrics OR f.store_serial) AND j.status='succeeded' AND j.deletion_state IS NULL
                AND j.monitoring_slot IS NULL AND j.result ? 'id'
              FOR SHARE OF j, f, p",
@@ -1144,6 +1129,7 @@ pub(super) async fn services(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TokenRequest {
+    #[serde(rename = "owner_key")]
     project_id: Option<String>,
     scope_type: Option<ScopeType>,
     scopes: BTreeSet<Scope>,
@@ -1184,7 +1170,7 @@ pub(super) async fn issue_token(
     let project_id = task::spawn_blocking(move || -> Result<Option<Option<Uuid>>> {
         let row = crate::storage::connect()?.query_opt(
             &format!("SELECT session.role, requested.observation_id FROM ({SESSION_ROWS}) session
-                      LEFT JOIN vmotter.projects requested ON requested.id=$3
+                      LEFT JOIN vmotter.account_keys requested ON requested.id=$3
                       WHERE session.token_hash=$2 AND session.expires_at>clock_timestamp()
                         AND ($3::text IS NULL AND session.project IS NULL
                              OR requested.observation_id IS NOT NULL

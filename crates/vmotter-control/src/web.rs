@@ -47,7 +47,6 @@ mod vks_quotas;
 mod vks_retirement;
 mod vks_network;
 mod vks_project_policy;
-mod project_accounts;
 use vks::{
     get_worker_group, get_worker_rollout, kubeconfig, list_groups, list_worker_releases,
     resume_worker_rollout, set_worker_group, start_worker_rollout, worker_cluster_status,
@@ -644,9 +643,9 @@ pub fn serve(bind: SocketAddr, config: &FilePath, dashboard: &FilePath) -> Resul
                 .route("/worker-group/rollout", get(get_worker_rollout).post(start_worker_rollout))
                 .route("/worker-group/rollout/{id}/resume", post(resume_worker_rollout))
                 .route("/instance-subnets", get(managed_network::available))
-                .route("/kubernetes/project/vpcs", get(project_access::list_vpcs))
-                .route("/kubernetes/project/vpcs/{vpc}/kubeconfig", post(project_access::download_vpc))
-                .route("/kubernetes/project/vpcs/{vpc}/internet", get(project_internet::vpc_status).put(project_internet::vpc_change))
+                .route("/kubernetes/account/vpcs", get(project_access::list_vpcs))
+                .route("/kubernetes/account/vpcs/{vpc}/kubeconfig", post(project_access::download_vpc))
+                .route("/kubernetes/account/vpcs/{vpc}/internet", get(project_internet::vpc_status).put(project_internet::vpc_change))
                 .route("/account/ssh-keys", get(list_device_keys).post(register_device_key))
                 .route("/account/ssh-keys/{id}", axum::routing::delete(delete_device_key))
                 .route("/instances/{id}/ssh/device-certificate", post(access::ssh_device_certificate))
@@ -686,7 +685,6 @@ pub fn serve(bind: SocketAddr, config: &FilePath, dashboard: &FilePath) -> Resul
                 .route("/users", get(accounts::list).post(accounts::create))
                 .route("/settings/resource-owners", get(accounts::owners))
                 .route(concat!("/users", "/{id}"), axum::routing::patch(accounts::update))
-                .route("/projects/{project}/members/{id}", axum::routing::put(accounts::set_member).delete(accounts::remove_member))
                 .route("/settings/patch-notes", get(patch_notes::admin_list).post(patch_notes::create))
                 .route("/settings/patch-notes/{id}", axum::routing::put(patch_notes::update))
                 .route("/settings/fleet-sites", get(fleet_registry::locations).post(fleet_registry::register_site))
@@ -696,8 +694,7 @@ pub fn serve(bind: SocketAddr, config: &FilePath, dashboard: &FilePath) -> Resul
                 .route("/settings/observation/registrations/{id}", axum::routing::delete(observation_registration::revoke))
                 .route("/settings/observation/load-balancers/{id}", axum::routing::put(observation_modes::update_balancer))
                 .route("/settings/observation/instances/{id}", axum::routing::put(observation_modes::update))
-                .route("/settings/project-accounts/{project}", axum::routing::put(project_accounts::save).delete(project_accounts::remove))
-                .route("/settings/project-quota/{project}", get(managed_network::project_quota).put(managed_network::update_project_quota))
+                .route("/settings/account-quota/{owner}", get(managed_network::account_quota).put(managed_network::update_account_quota))
                 .route("/settings/compute/dedicated-hosts", get(dedicated_compute::list).post(dedicated_compute::register))
                 .route("/settings/compute/dedicated-hosts/{id}/preflight", post(dedicated_compute::preflight))
                 .route("/settings/compute/dedicated-hosts/{id}/reservation", post(dedicated_compute::reserve))
@@ -738,8 +735,8 @@ pub fn serve(bind: SocketAddr, config: &FilePath, dashboard: &FilePath) -> Resul
             let workloads = Router::new()
                 .route("/kubernetes/worker-token",post(worker_view::issue))
                 .route("/kubernetes/kubeconfig", post(kubeconfig))
-                .route("/kubernetes/project/kubeconfig", post(project_access::download))
-                .route("/kubernetes/project/internet", get(project_internet::status).put(project_internet::change))
+                .route("/kubernetes/account/kubeconfig", post(project_access::download))
+                .route("/kubernetes/account/internet", get(project_internet::status).put(project_internet::change))
                 .route("/instances/{id}/ssh/authentication", axum::routing::put(set_guest_authentication))
                 .route("/instances/{id}/ssh/one-time-password", post(issue_guest_password))
                 .route("/instances/{id}/ssh", get(instance_ssh))
@@ -799,7 +796,6 @@ pub fn serve(bind: SocketAddr, config: &FilePath, dashboard: &FilePath) -> Resul
                     .route("/account/password", axum::routing::put(auth::change_password).with_state(auth.clone()));
                 let api = if console || surface == "combined" {
                     api.route("/account", get(accounts::current))
-                        .route("/account/project", post(accounts::change_project))
                 } else { api };
                 let api = match &tracer {
                     Some(tracer) => api.route_layer(from_fn_with_state(tracer.clone(), telemetry::trace_request)),

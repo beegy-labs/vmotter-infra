@@ -183,7 +183,7 @@ else:
         _, stop_master = run_master()
         eventually(lambda: request(dashboard + "/ui/config"), 200)
         pg(f"DELETE FROM vmotter.fleet_host_events; UPDATE vmotter.fleet_hosts SET id='{host}' WHERE worker_name='node'")
-        pg("INSERT INTO vmotter.projects(id,owner) VALUES ('other','fixture')")
+        pg("INSERT INTO vmotter.account_keys(id,owner) VALUES ('other','fixture')")
         for job_id, vm_id, project, label in [(job, resource, "default", "fixture-vm"),
                                               (foreign_job, foreign_resource, "other", "other-vm")]:
             resource_json = json.dumps({"id": vm_id})
@@ -275,7 +275,7 @@ else:
         assert json.loads(request(caps, headers=headers)[1])["features"]["metrics"] == "shadow"
         assert request(legacy_url, headers=headers)[0] == 200
         shadow_token = json.loads(eventually(lambda: request(dashboard + "/api/monitor-token",
-            {"project_id": "default", "scopes": ["metrics:read"]}, headers), 200))
+            {"owner_key": "default", "scopes": ["metrics:read"]}, headers), 200))
         shadow_metrics = query_origin + f"/monitor/v1/instances/{job}/metrics"
         shadow_auth = {"Authorization": "Bearer " + shadow_token["access_token"]}
         eventually(lambda: request(shadow_metrics, headers=shadow_auth), 404)
@@ -289,7 +289,7 @@ else:
         set_mode(foreign_job, "monitor")
         assert json.loads(request(caps, headers=headers)[1])["features"]["metrics"] == "monitor"
         assert request(dashboard + f"/api/instances/{job}/metrics", headers=headers)[0] == 404
-        request_token = {"project_id": "default", "scopes": ["metrics:read", "history:read"]}
+        request_token = {"owner_key": "default", "scopes": ["metrics:read", "history:read"]}
         assert request(dashboard + "/api/monitor-token", request_token, {**headers, "Origin": "https://other.example.test"})[0] == 403
         token = json.loads(eventually(lambda: request(dashboard + "/api/monitor-token", request_token, headers), 200))
         authorization = {"Authorization": "Bearer " + token["access_token"]}
@@ -438,7 +438,7 @@ else:
         pg(f"INSERT INTO vmotter.load_balancer_samples_pending(project_id,load_balancer_id,hostname,window_start,counters) "
            f"VALUES ('default','{balancer}','traffic.test',{minute},'{counters}')")
         traffic = json.loads(eventually(lambda: request(dashboard + "/api/monitor-token",
-            {"project_id": "default", "scopes": ["traffic:read"]}, headers), 200))
+            {"owner_key": "default", "scopes": ["traffic:read"]}, headers), 200))
         traffic_headers = {"Authorization": "Bearer " + traffic["access_token"]}
         traffic_url = query_origin + f"/monitor/v1/load-balancers/{balancer}/traffic"
         windows = json.loads(eventually(lambda: journal_rows(traffic_url, traffic_headers, "windows"), 200))["windows"]
@@ -458,20 +458,12 @@ else:
         assert created[0] == 201, created[:2]
         user = json.loads(created[1])
         identity_path = users_api + "/" + user["id"]
-        first_project = "/api/projects/default/members/" + user["id"]
-        second_project = "/api/projects/other/members/" + user["id"]
-        membership = update_json(first_project, {"version": user["version"], "role": "viewer"})
-        assert membership[0] == 200, membership[:2]
-        assert update_json(second_project, {"version": user["version"], "role": "operator"})[0] == 409
-        membership_version = json.loads(membership[1])["version"]
-        membership = update_json(second_project, {"version": membership_version, "role": "operator"})
-        assert membership[0] == 200, membership[:2]
+        assert "memberships" not in user
+        assert update_json("/api/projects/default/members/" + user["id"],
+                           {"version": user["version"], "role": "operator"})[0] in (404, 405)
         actor = pg(f"SELECT data->>'actor_id' FROM vmotter.observation_journal "
                    f"WHERE action='user_created' AND resource_id='{user['id']}'")
         uuid.UUID(actor)
-        assert pg(f"SELECT count(*) FROM vmotter.observation_journal WHERE action='project_membership_changed' "
-                  f"AND resource_id='{user['id']}' AND project_id IS NOT NULL "
-                  f"AND data->>'actor_id'='{actor}' AND data#>>'{{before,role}}' IS NULL") == "2"
         console = {"Host": "console.example.test", "Origin": "https://console.example.test",
                    "Content-Type": "application/json"}
         # The existing controller login rate limit is shared by its dashboard surfaces.
@@ -479,25 +471,20 @@ else:
         assert login_result[0] == 200, login_result[:2]
         console["Cookie"] = login_result[2]["Set-Cookie"].split(";")[0]
         profile = json.loads(request(dashboard + "/api/account", headers=console)[1])
-        assert profile["project"] == "default" and profile["read_only"] and profile["projects"] == ["default", "other"]
+        assert profile == {"username": "fixture-user", "user_id": user["id"], "read_only": False}
         assert request(backup_url, headers=console)[0] == 404
-        assert update_json("/api/jobs", {}, "POST", console)[0] == 403
-        assert update_json("/api/monitor-token", {"project_id": "other", "scopes": ["metrics:read"]}, "POST", console)[0] == 404
-        project_token = json.loads(eventually(lambda: request(dashboard + "/api/monitor-token",
-            {"project_id": "default", "scopes": ["metrics:read"]}, console), 200))
-        project_auth = {"Authorization": "Bearer " + project_token["access_token"]}
-        eventually(lambda: request(metrics, headers=project_auth), 200)
-        switched = update_json("/api/account/project", {"project_id": "other"}, "POST", console)
-        assert switched[0] == 200, switched[:2]
-        assert request(dashboard + "/api/account", headers=console)[0] == 401
-        console["Cookie"] = switched[2]["Set-Cookie"].split(";")[0]
-        profile = json.loads(request(dashboard + "/api/account", headers=console)[1])
-        assert profile["project"] == "other" and not profile["read_only"]
-        eventually(lambda: request(metrics, headers=project_auth), 401)
-        updated = update_json(identity_path, {"version": json.loads(membership[1])["version"],
-                              "enabled": False}, "PATCH")
+        assert update_json("/api/account/project", {"owner_key": "other"}, "POST", console)[0] in (404, 405)
+        for foreign in ("default", "other"):
+            assert update_json("/api/monitor-token", {"owner_key": foreign, "scopes": ["metrics:read"]}, "POST", console)[0] == 404
+        own = pg(f"SELECT id FROM vmotter.account_keys WHERE personal_owner_id='{user['id']}'")
+        grant = json.loads(eventually(lambda: request(dashboard + "/api/monitor-token",
+            {"owner_key": own, "scopes": ["metrics:read"]}, console), 200))
+        own_auth = {"Authorization": "Bearer " + grant["access_token"]}
+        assert request(metrics, headers=own_auth)[0] in (403, 404)
+        updated = update_json(identity_path, {"version": user["version"], "enabled": False}, "PATCH")
         assert updated[0] == 200, updated[:2]
         assert request(dashboard + "/api/account", headers=console)[0] == 401
+        eventually(lambda: request(metrics, headers=own_auth), 401)
         created_admin = update_json(users_api, {"username": "fixture-owner", "password": password,
                                                   "installation_role": "admin"}, "POST")
         assert created_admin[0] == 201, created_admin[:2]
@@ -505,7 +492,7 @@ else:
         assert update_json(users_api + "/" + owner["id"], {"version": owner["version"], "enabled": False}, "PATCH")[0] == 409
         set_mode(job, "disabled", True)
         logs_grant = json.loads(eventually(lambda: request(dashboard + "/api/monitor-token",
-            {"project_id": "default", "scopes": ["logs:read"]}, headers), 200))
+            {"owner_key": "default", "scopes": ["logs:read"]}, headers), 200))
         logs_headers = {"Authorization": "Bearer " + logs_grant["access_token"]}
         logs_url = query_origin + f"/monitor/v1/instances/{job}/logs"
         eventually(lambda: request(logs_url, headers=logs_headers), 200)
@@ -523,7 +510,7 @@ else:
         assert json.loads(eventually(lambda: journal_rows(logs_url, logs_headers), 200))["items"] == [entry]
         set_mode(job, "disabled", True, True)
         raw_token = json.loads(eventually(lambda: request(dashboard + "/api/monitor-token",
-            {"project_id": "default", "scopes": ["logs:raw"]}, headers), 200))
+            {"owner_key": "default", "scopes": ["logs:raw"]}, headers), 200))
         raw_headers = {"Authorization": "Bearer " + raw_token["access_token"]}
         previous_generation = serial["generation"]
 
@@ -712,7 +699,7 @@ else:
                 headers["Cookie"] = result.headers["Set-Cookie"].split(";")[0]
             set_mode(job, "monitor", False, False)
             live_token = json.loads(eventually(lambda: request(dashboard + "/api/monitor-token",
-                {"project_id": "default", "scopes": ["metrics:read"]}, headers), 200))
+                {"owner_key": "default", "scopes": ["metrics:read"]}, headers), 200))
             live_auth = {"Authorization": "Bearer " + live_token["access_token"]}
             eventually(lambda: request(metrics, headers=live_auth), 200)
             node_identity = directory / "node-outage.pem"

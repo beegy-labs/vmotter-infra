@@ -23,6 +23,7 @@ pub(super) enum Registration {
     Vpc {
         region_id: Uuid,
         name: String,
+        #[serde(rename = "owner_key")]
         project_id: Option<String>,
     },
     Subnet {
@@ -76,9 +77,9 @@ pub(super) async fn list(State(app): State<App>) -> Result<Json<Value>, ApiError
                 'placement_enabled', $1::boolean,
                 'regions', (SELECT COALESCE(jsonb_agg(r ORDER BY r.name), '[]') FROM vmotter.network_regions r),
                 'zones', (SELECT COALESCE(jsonb_agg(z ORDER BY z.name, z.id), '[]') FROM vmotter.network_zones z),
-                'projects', (SELECT COALESCE(jsonb_agg(id ORDER BY id), '[]') FROM vmotter.projects),
+                'projects', (SELECT COALESCE(jsonb_agg(id ORDER BY id), '[]') FROM vmotter.account_keys),
                 'owners', (SELECT COALESCE(jsonb_agg(o ORDER BY o.name,o.id), '[]') FROM vmotter.resource_owners o),
-                'vpcs', (SELECT COALESCE(jsonb_agg(to_jsonb(v) || jsonb_build_object('vks_policy_available', {eligible_vpc}) ORDER BY v.project_id, v.name, v.id), '[]') FROM vmotter.vpcs v),
+                'vpcs', (SELECT COALESCE(jsonb_agg((to_jsonb(v) - 'project_id') || jsonb_build_object('owner_key',v.project_id,'vks_policy_available', {eligible_vpc}) ORDER BY v.project_id, v.name, v.id), '[]') FROM vmotter.vpcs v),
                 'subnets', (SELECT COALESCE(jsonb_agg(to_jsonb(s) || jsonb_build_object(
                                 'vks_profile_available', s.id=ANY($2) AND s.vni IS NOT NULL,
                                 'pending_address_releases', (SELECT count(*) FROM vmotter.network_ports p
@@ -146,7 +147,7 @@ fn insert(app: &App, input: Registration) -> Result<Value, ApiError> {
         ),
         Registration::Vpc { region_id, name, project_id } => tx.query_opt(
             "INSERT INTO vmotter.vpcs (project_id, region_id, name)
-             SELECT id,$1,$2 FROM vmotter.projects WHERE id=$3 RETURNING id",
+             SELECT id,$1,$2 FROM vmotter.account_keys WHERE id=$3 RETURNING id",
             &[&region_id, &name, &project_id.as_deref().unwrap_or(crate::jobs::DEFAULT_PROJECT)],
         ),
         Registration::Subnet { vpc_id, zone_id, name, prefix } => {
