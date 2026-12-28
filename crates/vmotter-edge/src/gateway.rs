@@ -300,6 +300,9 @@ fn dnsmasq(config: &Config, policy: &Policy) -> BTreeMap<Uuid, String> {
             output.push_str("dhcp-option=option:router\n");
         }
         // Keep missing record types (especially AAAA) off upstream wildcard DNS.
+        if let Some(host) = config.registry_subnets.get(id) {
+            output.push_str(&format!("local=/{host}/\nhost-record={host},{},30\n",subnet.gateway()));
+        }
         let mut local_services = BTreeSet::new();
         for entry in &lease_plan.reservations {
             output.push_str(&format!(
@@ -457,6 +460,16 @@ pub(super) fn nftables(config: &Config, policy: &Policy) -> String {
         }
         if let Some(leases) = policy.managed_dhcp.get(id) {
             let gateway = subnet.gateway();
+            // Only configured subnets with a registry-only TLS listener.
+            if config.registry_subnets.contains_key(id) {
+                for client in &leases.reservations {
+                    if Some(client.address) != subnet.dhcp_server {
+                        rules.push_str(&format!(
+                            "    iifname \"{iface}\" ether saddr {} ip saddr {} ip daddr {gateway} tcp dport 443 accept\n",
+                            client.mac, client.address));
+                    }
+                }
+            }
             // The worker separately leases Edge access to the selected VM port.
             for member in leases.reservations.iter().filter(|r| !r.valkey_names.is_empty()) {
                 rules.push_str(&format!(
@@ -618,6 +631,14 @@ mod tests {
             ..Policy::default()
         };
         validate(&config, &policy).unwrap();
+        assert!(!nftables(&config,&policy).contains("tcp dport 443 accept"));
+        config.registry_subnets.insert(b,"cr.seoul.public.example.net".into());
+        let records = dnsmasq(&config,&policy);
+        assert!(records[&b].contains("host-record=cr.seoul.public.example.net,172.30.2.1,30"));
+        assert!(!records[&a].contains("cr.seoul"));
+        let rules = nftables(&config,&policy);
+        assert_eq!(rules.matches("tcp dport 443 accept").count(),1);
+        assert!(rules.contains("ether saddr 02:00:00:00:00:02 ip saddr 172.30.2.10 ip daddr 172.30.2.1 tcp dport 443 accept"));
         let host = "vk-demo.seoul.private.example.net";
         policy.managed_dhcp.get_mut(&b).unwrap().reservations[0].valkey_names = vec![host.into()];
         validate(&config,&policy).unwrap();

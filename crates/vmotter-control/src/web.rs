@@ -28,6 +28,7 @@ use instances::{
     instance_metrics, instance_uuid, list_instances, list_jobs, load_balancer_targets,
     network_targets, sample_instance,
 };
+mod registry;
 mod valkey;
 mod valkey_operator;
 pub use valkey_operator::valkey_operator;
@@ -611,6 +612,8 @@ pub fn serve(bind: SocketAddr, config: &FilePath, dashboard: &FilePath) -> Resul
                 .route("/instances/{id}/metrics", get(instance_metrics))
                 .route("/instances/{id}/history", get(instance_history::history));
             let project_compute = Router::new()
+                .route("/registry", get(registry::list).post(registry::update))
+                .route("/registry/credentials", post(registry::issue).delete(registry::revoke))
                 .route("/valkeys", get(valkey::list).post(valkey::create).patch(valkey::change))
                 .route("/vks/options", get(vks_control_plane::cluster_options))
                 .route("/vks/clusters/{id}/control-plane-patches/{operation}", axum::routing::delete(vks_patch::cancel))
@@ -745,6 +748,7 @@ pub fn serve(bind: SocketAddr, config: &FilePath, dashboard: &FilePath) -> Resul
                 .route("/instances/{id}/ssh/transport", get(ssh_transport))
                 .route("/jobs/{id}/dns", axum::routing::put(set_dns_alias));
             let edge_routes = Router::new()
+                .route("/edge/registry/check", get(registry::check))
                 .route("/edge/policy", get(edge_policy).with_state(app.clone()))
                 .route("/edge/status", post(edge_report).with_state(app.clone()));
             let dashboard_routes = Router::new()

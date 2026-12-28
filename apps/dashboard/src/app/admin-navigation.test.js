@@ -57,11 +57,12 @@ test('scoped admin routes restore the filters encoded by navigation', async () =
 
 test('project account navigation exposes scoped VM, VKS, SSH and load balancer pages', () => {
   const menu = workspaceMenus('console', false, true);
-  assert.deepEqual(menu.manage.map(group => group[1]), ['instances', 'vks-access', 'valkey', 'ssh-keys', 'load-balancers']);
+  assert.deepEqual(menu.manage.map(group => group[1]), ['instances', 'vks-access', 'registry', 'valkey', 'ssh-keys', 'load-balancers']);
   assert.deepEqual(menu.monitor.map(group => group[1]), ['instance-metrics', 'balancer-traffic']);
   const viewer = workspaceMenus('console', true, true, true);
-  assert.deepEqual(viewer.manage.map(group => group[1]), ['vks-access', 'profile']);
+  assert.deepEqual(viewer.manage.map(group => group[1]), ['vks-access', 'registry', 'profile']);
   assert.equal(consoleArea('vks-access'), 'manage');
+  assert.equal(consoleArea('registry'), 'manage');
   assert.equal(consoleArea('valkey'), 'manage');
 });
 
@@ -73,7 +74,7 @@ test('resource labels can repeat across modes without sharing routes', () => {
   assert.deepEqual(client.manage.find(([label]) => label === 'VKS'), ['VKS', 'vks-access']);
   assert.equal(consoleArea('worker-group'), undefined);
   assert.equal(managementPage('worker-group'), 'vks-admin');
-  assert.equal(client.manage.length + client.monitor.length, 8);
+  assert.equal(client.manage.length + client.monitor.length, 9);
   assert.deepEqual(client.monitor.map(([label]) => label), ['Instances', 'Load balancers']);
   assert.equal(consoleArea('connectivity'), 'manage');
   assert.equal(consoleArea('balancer-traffic'), 'monitor');

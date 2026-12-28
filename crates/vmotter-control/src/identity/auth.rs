@@ -416,7 +416,9 @@ pub(crate) async fn authenticate(
         };
         if !matches!(*request.method(), Method::GET | Method::HEAD) {
             // Token issuance narrows a live read-only session and still requires same-origin.
-            let read_request = request.method() == Method::POST
+            let read_request = (matches!(*request.method(), Method::POST | Method::DELETE)
+                && request.uri().path() == "/registry/credentials")
+                || request.method() == Method::POST
                 && (matches!(request.uri().path(), "/monitor-token" | "/account/project")
                     || request.uri().path().strip_prefix("/vks/clusters/")
                         .and_then(|path| path.strip_suffix("/kubeconfig"))

@@ -183,6 +183,8 @@ pub struct Config {
     managed_subnets: BTreeMap<Uuid, ManagedSubnet>,
     #[serde(default)]
     managed_dnsmasq: bool,
+    #[serde(default)]
+    registry_subnets: BTreeMap<Uuid, String>,
     public_interface: String,
     guest_interface: String,
     public_addresses: BTreeSet<Ipv4Addr>,
@@ -358,6 +360,12 @@ impl Config {
             "use a private IPv4 guest subnet between /16 and /30"
         );
         self.validate_managed_subnets()?;
+        for (id, host) in &self.registry_subnets {
+            ensure!(self.managed_dnsmasq && self.managed_subnets.contains_key(id)
+                && valid_hostname(host) && host.starts_with("cr.")
+                && host.ends_with(&format!(".public.{}",self.hostname_suffix)),
+                "Invalid private registry gateway");
+        }
         if let Some(proxy) = &self.kubernetes {
             ensure!(
                 proxy.listen.port() > 1023 && valid_hostname(&proxy.upstream),
@@ -878,6 +886,7 @@ mod tests {
             guest_prefix: 24,
             managed_subnets: BTreeMap::new(),
             managed_dnsmasq: false,
+            registry_subnets: BTreeMap::new(),
             public_interface: "eth0".into(),
             guest_interface: "br-guests".into(),
             public_addresses: ["192.0.2.21".parse().unwrap()].into(),

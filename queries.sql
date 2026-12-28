@@ -3874,6 +3874,33 @@ CREATE OR REPLACE TRIGGER notify_load_balancer_identities_changed
 AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON vmotter.load_balancer_identities
 FOR EACH STATEMENT EXECUTE FUNCTION vmotter.notify_edge_policy_config_changed();
 
+-- Private container registry. Membership removal cascades through grants to credentials.
+CREATE TABLE IF NOT EXISTS vmotter.registry_repositories (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id text NOT NULL REFERENCES vmotter.projects(id),
+    name text NOT NULL CHECK (name ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$' AND length(name)<=63),
+    UNIQUE (project_id,name), UNIQUE(project_id,id)
+);
+CREATE TABLE IF NOT EXISTS vmotter.registry_grants (
+    project_id text NOT NULL,
+    repository uuid NOT NULL,
+    user_id uuid NOT NULL,
+    can_push boolean NOT NULL,
+    PRIMARY KEY(repository,user_id),
+    FOREIGN KEY(project_id,repository) REFERENCES vmotter.registry_repositories(project_id,id),
+    FOREIGN KEY(project_id,user_id) REFERENCES vmotter.project_members(project_id,user_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS vmotter.registry_tokens (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    repository uuid NOT NULL,
+    user_id uuid NOT NULL,
+    user_version bigint NOT NULL,
+    can_push boolean NOT NULL,
+    digest bytea NOT NULL UNIQUE CHECK (octet_length(digest)=32),
+    expires_at timestamptz NOT NULL DEFAULT now()+interval '12 hours',
+    FOREIGN KEY(repository,user_id) REFERENCES vmotter.registry_grants(repository,user_id) ON DELETE CASCADE
+);
+
 -- DBaaS desired state is independent of Kubernetes. No credentials or arbitrary targets.
 CREATE TABLE IF NOT EXISTS vmotter.valkey_services (
     id uuid PRIMARY KEY,

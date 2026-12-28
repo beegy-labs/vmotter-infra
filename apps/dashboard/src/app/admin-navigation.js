@@ -37,6 +37,7 @@ export const pageTitles = {
   'vks-quotas': 'VKS cluster quotas',
   'vks-cleanup': 'VKS cleanup report',
   'vks-access': 'Managed VKS clusters',
+  registry: 'Container Registry',
   valkey: 'Managed Valkey',
   connectivity: 'Network connectivity'
 };
@@ -67,6 +68,7 @@ const client = {
   manage: [
     [pageTitles.instances, 'instances'],
     ['VKS', 'vks-access'],
+    [pageTitles.registry, 'registry'],
     ['Valkey', 'valkey'],
     [pageTitles['ssh-keys'], 'ssh-keys'],
     [pageTitles['load-balancers'], 'load-balancers'],
@@ -87,7 +89,7 @@ export function workspaceMenus(surface, readOnly, projectUser = false, managedAc
   const profile = managedAccount ? [[pageTitles.profile, 'profile']] : [];
   if (projectUser) return {
     manage: [
-      ...(readOnly ? (managedAccount ? [['VKS', 'vks-access']] : []) : client.manage.filter(([, page]) => page !== 'connectivity')),
+      ...(readOnly ? (managedAccount ? [['VKS', 'vks-access'], [pageTitles.registry, 'registry']] : []) : client.manage.filter(([, page]) => page !== 'connectivity')),
       ...profile
     ],
     monitor: client.monitor
