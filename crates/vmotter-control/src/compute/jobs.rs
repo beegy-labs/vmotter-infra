@@ -332,7 +332,7 @@ pub(crate) fn queue_sized_in(
 pub(crate) fn get_by_request(request_id: Uuid) -> Result<Option<Job>> {
     Ok(connect()?
         .query_opt(
-            "SELECT * FROM vmotter.jobs WHERE request_id = $1 AND managed_vks_worker_id IS NULL",
+            "SELECT * FROM vmotter.jobs WHERE request_id = $1 AND valkey_service_id IS NULL AND managed_vks_worker_id IS NULL",
             &[&request_id],
         )?
         .map(Job::from))
@@ -362,7 +362,7 @@ pub(crate) struct JobClaim {
 pub(crate) fn get_in_project(id: Uuid, project: &str) -> Result<Option<Job>> {
     Ok(connect()?
         .query_opt(
-            "SELECT * FROM vmotter.jobs WHERE id=$1 AND project_id=$2 AND managed_vks_worker_id IS NULL
+            "SELECT * FROM vmotter.jobs WHERE id=$1 AND project_id=$2 AND valkey_service_id IS NULL AND managed_vks_worker_id IS NULL
              AND NOT EXISTS (SELECT 1 FROM vmotter.vks_internal_master_vms vm WHERE vm.job_id=jobs.id)",
             &[&id, &project],
         )?
@@ -417,7 +417,7 @@ pub(crate) fn claim_next(allow_managed: bool) -> Result<Option<JobClaim>> {
                  SELECT 0 AS priority,created_at,id FROM vmotter.ready_vks_worker_deletions WHERE $4
                  UNION ALL
                  SELECT 1 AS priority,j.created_at,j.id FROM vmotter.jobs j
-                 WHERE j.status IN ('queued','running') AND ($4 OR j.managed_vks_worker_id IS NULL)
+                 WHERE j.valkey_service_id IS NULL AND j.status IN ('queued','running') AND ($4 OR j.managed_vks_worker_id IS NULL)
                    AND (j.monitoring_slot IS NULL OR EXISTS (
                         SELECT 1 FROM vmotter.monitoring m WHERE m.region=j.dns_region AND m.vm_count>=j.monitoring_slot))
              ) work WHERE $1::integer IS NULL OR (priority,created_at,id)>($1,$2,$3)
@@ -460,7 +460,7 @@ pub(crate) fn dispatch(
         .query_opt(
             "UPDATE vmotter.jobs SET status='running',error=NULL,creation_attempts=creation_attempts+1,
                 last_started_at=clock_timestamp(),last_finished_at=NULL
-         WHERE id=$1 AND status IN ('queued','running')
+         WHERE id=$1 AND valkey_service_id IS NULL AND status IN ('queued','running')
            AND (monitoring_slot IS NULL OR EXISTS (SELECT 1 FROM vmotter.monitoring m
                 WHERE m.region = jobs.dns_region AND m.vm_count >= jobs.monitoring_slot))
          RETURNING *",
@@ -524,7 +524,7 @@ pub(crate) fn retry(id: Uuid) -> Result<Option<Job>> {
         .get(0);
     if locked {
         transaction.execute(
-            "UPDATE vmotter.jobs SET status = 'queued' WHERE id = $1 AND status <> 'succeeded' AND managed_vks_worker_id IS NULL",
+            "UPDATE vmotter.jobs SET status = 'queued' WHERE id = $1 AND valkey_service_id IS NULL AND status <> 'succeeded' AND managed_vks_worker_id IS NULL",
             &[&id],
         )?;
     }
@@ -534,7 +534,7 @@ pub(crate) fn retry(id: Uuid) -> Result<Option<Job>> {
 
 pub(crate) fn set_dns_alias(id: Uuid, project: &str, alias: Option<String>) -> Result<bool> {
     let updated = connect()?.execute(
-        "UPDATE vmotter.jobs SET dns_alias = $2 WHERE id = $1 AND status = 'succeeded' AND deletion_state IS NULL AND result ? 'private_mac' AND monitoring_slot IS NULL AND project_id=$3
+        "UPDATE vmotter.jobs SET dns_alias = $2 WHERE id = $1 AND valkey_service_id IS NULL AND status = 'succeeded' AND deletion_state IS NULL AND result ? 'private_mac' AND monitoring_slot IS NULL AND project_id=$3
          AND managed_vks_worker_id IS NULL AND worker_release_id IS NULL AND worker_group_id IS NULL",
         &[&id, &alias, &project],
     )?;
@@ -544,7 +544,7 @@ pub(crate) fn set_dns_alias(id: Uuid, project: &str, alias: Option<String>) -> R
 pub(crate) fn list_instances() -> Result<Vec<Job>> {
     Ok(connect()?
         .query(
-            "SELECT * FROM vmotter.jobs WHERE monitoring_slot IS NULL AND managed_vks_worker_id IS NULL AND status = 'succeeded' AND result ? 'id'
+            "SELECT * FROM vmotter.jobs WHERE valkey_service_id IS NULL AND monitoring_slot IS NULL AND managed_vks_worker_id IS NULL AND status = 'succeeded' AND result ? 'id'
          AND deletion_state IS DISTINCT FROM 'deleted' ORDER BY created_at DESC, id DESC",
             &[],
         )?
@@ -557,7 +557,7 @@ pub(crate) fn list_project_instances(project: &str, include_launches: bool) -> R
     Ok(connect()?
         .query(
             "SELECT * FROM vmotter.jobs
-             WHERE project_id=$1 AND monitoring_slot IS NULL AND managed_vks_worker_id IS NULL AND worker_release_id IS NULL AND worker_group_id IS NULL
+             WHERE project_id=$1 AND valkey_service_id IS NULL AND monitoring_slot IS NULL AND managed_vks_worker_id IS NULL AND worker_release_id IS NULL AND worker_group_id IS NULL
                 AND NOT EXISTS (SELECT 1 FROM vmotter.vks_internal_master_vms vm WHERE vm.job_id=jobs.id)
                 AND ((status = 'succeeded' AND result ? 'id' AND deletion_state IS DISTINCT FROM 'deleted')
                 OR ($2 AND template_id IS NOT NULL AND status IN ('queued', 'running')
@@ -580,7 +580,7 @@ pub(crate) fn request_deletion(id: Uuid, project: &str) -> Result<bool> {
     )?;
     let Some(row) = tx.query_opt(
         "SELECT result->>'id', deletion_state, ssh_tls_enabled FROM vmotter.jobs
-         WHERE id = $1 AND project_id=$2 AND status = 'succeeded' AND result ? 'id'
+         WHERE id = $1 AND project_id=$2 AND valkey_service_id IS NULL AND status = 'succeeded' AND result ? 'id'
            AND managed_vks_worker_id IS NULL AND worker_release_id IS NULL AND worker_group_id IS NULL AND monitoring_slot IS NULL
            AND NOT EXISTS (SELECT 1 FROM vmotter.vks_internal_master_vms vm WHERE vm.job_id=jobs.id) FOR UPDATE",
         &[&id, &project],
@@ -689,7 +689,7 @@ pub(crate) fn dns_targets() -> Result<Vec<(Uuid, String, Option<String>)>> {
     Ok(connect()?
         .query(
             "SELECT (result->>'id')::uuid, public_dns_label, dns_region FROM vmotter.jobs
-         WHERE monitoring_slot IS NULL AND status = 'succeeded' AND deletion_state IS NULL AND result ? 'id'",
+         WHERE valkey_service_id IS NULL AND monitoring_slot IS NULL AND status = 'succeeded' AND deletion_state IS NULL AND result ? 'id'",
             &[],
         )?
         .into_iter()

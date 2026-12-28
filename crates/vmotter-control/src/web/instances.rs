@@ -377,6 +377,7 @@ async fn job_views(
                 });
                 JobView {
                     initial_ssh: job.initial_guest_login.as_ref().map(|login| match login.seed {
+                        vmotter_worker::InitialSsh::Valkey { .. } => "managed",
                         vmotter_worker::InitialSsh::Key { .. } => "key",
                         vmotter_worker::InitialSsh::Password { .. } => "password",
                     }),

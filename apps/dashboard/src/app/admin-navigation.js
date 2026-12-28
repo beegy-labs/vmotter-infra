@@ -37,6 +37,7 @@ export const pageTitles = {
   'vks-quotas': 'VKS cluster quotas',
   'vks-cleanup': 'VKS cleanup report',
   'vks-access': 'Managed VKS clusters',
+  valkey: 'Managed Valkey',
   connectivity: 'Network connectivity'
 };
 
@@ -66,6 +67,7 @@ const client = {
   manage: [
     [pageTitles.instances, 'instances'],
     ['VKS', 'vks-access'],
+    ['Valkey', 'valkey'],
     [pageTitles['ssh-keys'], 'ssh-keys'],
     [pageTitles['load-balancers'], 'load-balancers'],
     [pageTitles.connectivity, 'connectivity']

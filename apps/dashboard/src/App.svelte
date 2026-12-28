@@ -35,6 +35,7 @@
   import DedicatedComputeHosts from './features/vks/DedicatedComputeHosts.svelte';
   import ClusterQuotas from './features/vks/ClusterQuotas.svelte';
   import CleanupReport from './features/vks/CleanupReport.svelte';
+  import Valkey from './features/valkey/Valkey.svelte';
   import ManagedClusters from './features/vks/ManagedClusters.svelte';
   import ManagedVksInventory from './features/vks/ManagedVksInventory.svelte';
   import LogStorageStatus from './features/monitoring/LogStorageStatus.svelte';
@@ -861,6 +862,9 @@
         {:else}
           <CleanupReport {api} {t} />
         {/if}
+      {:else if page === 'valkey'}
+        <PageHeader><h1>{t(pageTitles[page])}</h1></PageHeader>
+        <Valkey {api} {t} {readOnly} />
       {:else if page === 'vks-access'}
         <PageHeader><h1>{t(pageTitles[page])}</h1></PageHeader>
         <ManagedClusters {api} {t} {readOnly} />

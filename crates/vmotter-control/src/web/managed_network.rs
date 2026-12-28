@@ -208,10 +208,11 @@ pub(super) fn validate(config: &mut Config) -> Result<()> {
 
 #[derive(Serialize)]
 pub(super) struct Choice {
-    id: Uuid,
+    pub(super) id: Uuid,
     name: String,
     prefix: String,
     vks_eligible: bool,
+    pub(super) valkey_eligible: bool,
 }
 
 pub(super) fn vks_worker(config: &super::Config, subnet: Uuid) -> Option<&str> {
@@ -250,7 +251,9 @@ pub(super) async fn available(
             let vpc: Uuid = row.get(4);
             let approved = project == jobs::DEFAULT_PROJECT || app.config.project_access.as_ref()
                 .is_some_and(|settings| settings.worker_vpcs.contains(&vpc));
-            Choice { id, name: row.get(1), prefix: row.get(2), vks_eligible: approved && row.get::<_, bool>(3) && vks_worker(&app.config, id).is_some() }
+            Choice { id, name: row.get(1), prefix: row.get(2),
+                valkey_eligible: app.config.edge_dhcp_subnets.contains(&id),
+                vks_eligible: approved && row.get::<_, bool>(3) && vks_worker(&app.config, id).is_some() }
         }).collect())
     }).await.map_err(internal)?.map_err(internal).map(Json)
 }
@@ -789,7 +792,7 @@ mod tests {
 
         // A stopped Worker cannot provide enough evidence to reuse an Edge-owned IP.
         let subnets = BTreeSet::from([subnet]);
-        let leases = crate::edge::dhcp_reservations(&subnets, &[])?;
+        let leases = crate::edge::dhcp_reservations(true, &subnets, &[])?;
         assert_eq!(leases[&subnet].reservations[0].address.to_string(), "172.30.2.2");
         assert!(db.query_one(
             "SELECT edge_withdrawal_required FROM vmotter.network_ports WHERE id=$1",

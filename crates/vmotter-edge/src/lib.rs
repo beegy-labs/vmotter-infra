@@ -725,6 +725,7 @@ fn controller_request(
         input.push_str("header = \"X-VMOtter-Managed-Subnets: 1\"\n");
     }
     if config.managed_dnsmasq {
+        input.push_str("header = \"X-VMOtter-Valkey-DNS: 1\"\n");
         input.push_str("header = \"X-VMOtter-Managed-DHCP: 1\"\n");
         input.push_str("header = \"X-VMOtter-Managed-Egress: 1\"\n");
         input.push_str("header = \"X-VMOtter-Withdrawals: 1\"\n");

@@ -28,6 +28,15 @@ struct InstanceTarget {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Reserve or bind a dedicated private Valkey VM on the controller.
+    ValkeyOperator {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        service: Uuid,
+        #[arg(long)]
+        receipt: Option<PathBuf>,
+    },
     /// Connect to a managed VM from a local OpenSSH client
     #[cfg(feature = "ssh-client")]
     Ssh {
@@ -279,6 +288,8 @@ enum Command {
 
 fn main() -> Result<()> {
     let output = match Cli::parse().command {
+        Command::ValkeyOperator { config, service, receipt } =>
+            vmotter_control::valkey_operator(&config,service,receipt.as_deref())?,
         #[cfg(feature = "ssh-client")]
         Command::Ssh { instance, console } => return ssh::connect(&console, &instance),
         #[cfg(feature = "ssh-client")]

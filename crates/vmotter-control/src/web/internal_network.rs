@@ -575,6 +575,13 @@ pub(super) fn compile_bridge_policy(
                     AND j.monitoring_slot IS NULL AND j.status='succeeded' AND j.deletion_state IS NULL
                     AND p.vm_id::text=j.result->>'id' AND target->>'vm'=p.vm_id::text
                 UNION
+                SELECT p.interface, 6379 AS port
+                FROM selected p
+                JOIN vmotter.valkey_vm_targets t ON t.port_id=p.id
+                JOIN vmotter.valkey_public_routes route ON route.service_id=t.id AND route.vm_id=p.vm_id
+                WHERE $7 AND NOT p.remote AND NOT p.vks AND route.enabled
+                  AND t.state='ready' AND t.access='private' AND t.mode='standalone'
+                UNION
                 SELECT p.interface, 22 AS port
                 FROM selected p JOIN vmotter.jobs j ON j.network_port_id=p.id
                 JOIN subnet s ON true JOIN vmotter.vpcs v ON v.id=s.vpc_id AND v.project_id=j.project_id

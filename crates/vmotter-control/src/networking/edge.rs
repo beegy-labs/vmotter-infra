@@ -420,6 +420,7 @@ pub(crate) fn policy() -> Result<(i64, Desired)> {
 }
 
 pub(crate) fn dhcp_reservations(
+    valkey_dns: bool,
     subnets: &BTreeSet<Uuid>,
     excluded: &[String],
 ) -> Result<BTreeMap<Uuid, vmotter_edge::DhcpSubnet>> {
@@ -436,6 +437,25 @@ pub(crate) fn dhcp_reservations(
            AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS r(prefix) WHERE r.prefix::cidr && s.prefix)",
         &[&ids, &excluded],
     )?;
+    let mut names = BTreeMap::<Uuid, Vec<String>>::new();
+    if valkey_dns {
+        for row in tx.query(
+            "SELECT port_id,endpoint,mode,ordinal,shards FROM vmotter.valkey_vm_targets
+             WHERE subnet_id=ANY($1) AND state='ready' AND access='private'", &[&ids],
+        )? {
+            let endpoint: String = row.get(1);
+            let ordinal: i32 = row.get(3);
+            let records = names.entry(row.get(0)).or_default();
+            if row.get::<_, &str>(2) == "cluster" {
+                if let Some((label, zone)) = endpoint.split_once('.') {
+                    records.push(format!("{label}-n{ordinal}.{zone}"));
+                }
+            }
+            if ordinal <= row.get::<_, i32>(4) {
+                records.push(endpoint);
+            }
+        }
+    }
     let mut reservations = BTreeMap::new();
     for row in tx.query(
         "SELECT s.id,p.id,host(p.address),p.mac::text,v.id,host(network(s.prefix)),masklen(s.prefix) FROM vmotter.subnets s
@@ -459,6 +479,7 @@ pub(crate) fn dhcp_reservations(
                 address: row.get::<_, String>(2).parse()?,
                 mac: row.get(3),
                 label: format!("p-{}", port.simple()),
+                valkey_names: names.remove(&port).unwrap_or_default(),
             });
         }
     }

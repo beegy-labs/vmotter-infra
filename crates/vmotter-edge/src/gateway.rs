@@ -146,6 +146,8 @@ pub struct DhcpReservation {
     pub address: Ipv4Addr,
     pub mac: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub valkey_names: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -249,6 +251,14 @@ pub(super) fn validate(config: &Config, policy: &Policy) -> Result<()> {
         );
         for reservation in &lease_plan.reservations {
             ensure!(
+                reservation.valkey_names.len() <= 2 && reservation.valkey_names.iter().all(|name| {
+                    let parts: Vec<_> = name.split('.').collect();
+                    valid_hostname(name) && parts.len() >= 4 && parts[2] == "private"
+                        && parts[0].starts_with("vk-")
+                }),
+                "invalid private Valkey record"
+            );
+            ensure!(
                 subnet.contains_host(reservation.address)
                     && ips.insert(reservation.address)
                     && reservation.mac.len() == 17
@@ -289,11 +299,19 @@ fn dnsmasq(config: &Config, policy: &Policy) -> BTreeMap<Uuid, String> {
         } else {
             output.push_str("dhcp-option=option:router\n");
         }
+        // Keep missing record types (especially AAAA) off upstream wildcard DNS.
+        let mut local_services = BTreeSet::new();
         for entry in &lease_plan.reservations {
             output.push_str(&format!(
                 "dhcp-host={},{},1h\nhost-record={}.home.arpa,{}\n",
                 entry.mac, entry.address, entry.label, entry.address
             ));
+            for name in &entry.valkey_names {
+                if local_services.insert(name) {
+                    output.push_str(&format!("local=/{name}/\n"));
+                }
+                output.push_str(&format!("host-record={name},{},15\n",entry.address));
+            }
         }
         files.insert(*id, output);
     }
@@ -437,8 +455,15 @@ pub(super) fn nftables(config: &Config, policy: &Policy) -> String {
                 drain.address, subnet.gateway(),
             ));
         }
-        if policy.managed_dhcp.contains_key(id) {
+        if let Some(leases) = policy.managed_dhcp.get(id) {
             let gateway = subnet.gateway();
+            // The worker separately leases Edge access to the selected VM port.
+            for member in leases.reservations.iter().filter(|r| !r.valkey_names.is_empty()) {
+                rules.push_str(&format!(
+                    "    iifname \"{iface}\" ip saddr {} ip daddr {gateway} tcp sport 6379 ct direction reply ct state established accept\n",
+                    member.address,
+                ));
+            }
             rules.push_str(&format!(
                 "    iifname \"{iface}\" udp sport 68 udp dport 67 accept\n"
             ));
@@ -570,6 +595,7 @@ mod tests {
                         reservations: vec![DhcpReservation {
                             address: "172.30.1.10".parse().unwrap(),
                             mac: "02:00:00:00:00:01".into(),
+                            valkey_names: vec![],
                             label: "project-a".into(),
                         }],
                     },
@@ -583,6 +609,7 @@ mod tests {
                         reservations: vec![DhcpReservation {
                             address: "172.30.2.10".parse().unwrap(),
                             mac: "02:00:00:00:00:02".into(),
+                            valkey_names: vec![],
                             label: "project-b".into(),
                         }],
                     },
@@ -591,7 +618,20 @@ mod tests {
             ..Policy::default()
         };
         validate(&config, &policy).unwrap();
+        let host = "vk-demo.seoul.private.example.net";
+        policy.managed_dhcp.get_mut(&b).unwrap().reservations[0].valkey_names = vec![host.into()];
+        validate(&config,&policy).unwrap();
         let dns = dnsmasq(&config, &policy);
+        assert!(dns[&b].contains("local=/vk-demo.seoul.private.example.net/\n"));
+        assert!(dns[&b].contains("host-record=vk-demo.seoul.private.example.net,172.30.2.10,15"));
+        let replies = nftables(&config, &policy);
+        assert!(replies.contains("ip saddr 172.30.2.10 ip daddr 172.30.2.1 tcp sport 6379 ct direction reply ct state established accept"));
+        assert_eq!(replies.matches("tcp sport 6379").count(), 1);
+        assert!(!dns[&a].contains(host));
+        assert!(!dns[&b].contains("server="));
+        policy.managed_dhcp.get_mut(&b).unwrap().reservations[0].valkey_names = vec!["vk-demo.seoul.public.example.net".into()];
+        assert!(validate(&config,&policy).is_err());
+        policy.managed_dhcp.get_mut(&b).unwrap().reservations[0].valkey_names.clear();
         assert!(dns[&a].contains("project-a.home.arpa"));
         assert!(!dns[&a].contains("project-b.home.arpa"));
         assert!(!dns[&b].contains("project-a.home.arpa"));

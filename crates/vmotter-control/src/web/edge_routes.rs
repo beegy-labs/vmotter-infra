@@ -298,6 +298,7 @@ pub(super) async fn edge_policy(
         .is_some_and(|value| value == "1");
     let supports_managed_egress = headers.get("x-vmotter-managed-egress")
         .is_some_and(|value| value == "1");
+    let valkey_dns = headers.get("x-vmotter-valkey-dns").is_some_and(|v| v == "1");
     let supports_managed_dhcp = headers
         .get("x-vmotter-managed-dhcp")
         .is_some_and(|value| value == "1");
@@ -332,7 +333,7 @@ pub(super) async fn edge_policy(
     if supports_managed_dhcp && !app.config.edge_dhcp_subnets.is_empty() {
         let config = Arc::clone(&app.config);
         policy.managed_dhcp = task::spawn_blocking(move || {
-            edge::dhcp_reservations(&config.edge_dhcp_subnets, &config.reserved_networks)
+            edge::dhcp_reservations(valkey_dns, &config.edge_dhcp_subnets, &config.reserved_networks)
         })
         .await
         .map_err(internal)?

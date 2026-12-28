@@ -3874,6 +3874,96 @@ CREATE OR REPLACE TRIGGER notify_load_balancer_identities_changed
 AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON vmotter.load_balancer_identities
 FOR EACH STATEMENT EXECUTE FUNCTION vmotter.notify_edge_policy_config_changed();
 
+-- DBaaS desired state is independent of Kubernetes. No credentials or arbitrary targets.
+CREATE TABLE IF NOT EXISTS vmotter.valkey_services (
+    id uuid PRIMARY KEY,
+    request_id uuid NOT NULL,
+    project_id text NOT NULL REFERENCES vmotter.projects(id),
+    requested_by uuid NOT NULL REFERENCES vmotter.users(id),
+    subnet_id uuid NOT NULL REFERENCES vmotter.subnets(id),
+    name text NOT NULL CHECK (name ~ '^[a-z][a-z0-9-]{0,46}[a-z0-9]$'),
+    mode text NOT NULL,
+    access text NOT NULL DEFAULT 'private' CHECK (access IN ('private','public')),
+    memory_gib integer NOT NULL CHECK (memory_gib IN (1,2,4)),
+    shards integer NOT NULL,
+    replicas integer NOT NULL,
+    endpoint text NOT NULL UNIQUE,
+    state text NOT NULL DEFAULT 'requested' CHECK (state IN ('requested','provisioning','ready','failed','retired')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (project_id,request_id),
+    CHECK ((mode='standalone' AND shards=1 AND replicas=0)
+        OR (mode='cluster' AND shards BETWEEN 3 AND 16 AND replicas BETWEEN 1 AND 2))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS valkey_active_name ON vmotter.valkey_services(project_id,name)
+    WHERE state <> 'retired';
+
+ALTER TABLE vmotter.valkey_services ADD COLUMN IF NOT EXISTS allowed_cidr text;
+CREATE TABLE IF NOT EXISTS vmotter.valkey_domains (
+    service_id uuid PRIMARY KEY REFERENCES vmotter.valkey_services(id),
+    hostname text NOT NULL,
+    challenge uuid NOT NULL UNIQUE,
+    status text NOT NULL CHECK (status IN ('pending','cname_error','txt_error','verified','active')),
+    checked_at timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS valkey_claimed_domain ON vmotter.valkey_domains(hostname)
+    WHERE status IN ('verified','active');
+
+-- A public listener is opt-in and does not replace the private service name.
+CREATE TABLE IF NOT EXISTS vmotter.valkey_public_routes (
+    service_id uuid PRIMARY KEY REFERENCES vmotter.valkey_services(id),
+    vm_id uuid NOT NULL UNIQUE,
+    hostname text NOT NULL UNIQUE,
+    allowed cidr NOT NULL CHECK (family(allowed)=4 AND masklen(allowed)>0),
+    enabled boolean NOT NULL DEFAULT false,
+    verified_at timestamptz
+);
+
+-- Operator-managed launches must never be claimed by the ordinary VM dispatcher.
+ALTER TABLE vmotter.jobs ADD COLUMN IF NOT EXISTS valkey_service_id uuid REFERENCES vmotter.valkey_services(id);
+CREATE INDEX IF NOT EXISTS jobs_valkey_service ON vmotter.jobs(valkey_service_id) WHERE valkey_service_id IS NOT NULL;
+
+-- Only the provisioning operator can bind a managed service to VM jobs.
+-- A recycled port or replacement job cannot inherit a previous binding.
+CREATE TABLE IF NOT EXISTS vmotter.valkey_members (
+    service_id uuid NOT NULL REFERENCES vmotter.valkey_services(id),
+    ordinal integer NOT NULL CHECK (ordinal BETWEEN 1 AND 48),
+    job_id uuid NOT NULL UNIQUE REFERENCES vmotter.jobs(id),
+    port_id uuid NOT NULL UNIQUE REFERENCES vmotter.network_ports(id),
+    vm_id uuid NOT NULL UNIQUE,
+    PRIMARY KEY(service_id,ordinal)
+);
+
+CREATE OR REPLACE VIEW vmotter.valkey_vm_targets AS
+SELECT d.id,d.endpoint,d.mode,d.access,d.shards,d.replicas,d.state,d.subnet_id,
+       m.ordinal,p.id AS port_id,host(p.address) AS address
+FROM vmotter.valkey_services d
+JOIN vmotter.valkey_members m ON m.service_id=d.id AND m.ordinal <= d.shards*(1+d.replicas)
+JOIN vmotter.jobs j ON j.id=m.job_id AND j.network_port_id=m.port_id AND j.project_id=d.project_id
+    AND j.result->>'id'=m.vm_id::text AND j.status='succeeded' AND j.deletion_state IS NULL
+    AND j.internal_only AND j.worker_group_id IS NULL AND j.managed_vks_worker_id IS NULL
+    AND j.worker_release_id IS NULL AND j.monitoring_slot IS NULL
+JOIN vmotter.network_ports p ON p.id=m.port_id AND p.subnet_id=d.subnet_id
+    AND p.released_at IS NULL AND p.withdrawn_at IS NULL
+JOIN vmotter.subnets s ON s.id=p.subnet_id AND NOT s.external_dhcp AND p.address <<= s.prefix
+JOIN vmotter.vpcs v ON v.id=s.vpc_id AND v.project_id=d.project_id
+WHERE d.state IN ('provisioning','ready')
+    AND EXISTS (SELECT FROM vmotter.active_edge_leases l WHERE l.port_id=p.id)
+    AND EXISTS (SELECT FROM vmotter.network_port_bindings b
+        JOIN vmotter.fleet_hosts h ON h.id=b.host_id AND h.worker_name=j.host
+        JOIN vmotter.network_port_evidence e ON e.binding_id=b.id
+        WHERE b.port_id=m.port_id AND b.vm_id=m.vm_id AND e.state='connected'
+          AND e.observed_at>now()-interval '90 seconds');
+
+-- Operator export. Refuse incomplete assignments instead of shifting node ordinals.
+CREATE OR REPLACE VIEW vmotter.valkey_bootstrap_plans AS
+SELECT d.id,jsonb_build_object('id',d.id,'mode',d.mode,'access',d.access,'endpoint',d.endpoint,
+           'shards',d.shards,'replicas',d.replicas,'memory_gib',d.memory_gib,'state',d.state) AS plan,
+       jsonb_agg(t.address ORDER BY t.ordinal) AS assignments
+FROM vmotter.valkey_services d JOIN vmotter.valkey_vm_targets t ON t.id=d.id
+WHERE d.state='provisioning'
+GROUP BY d.id
+HAVING count(DISTINCT t.address)=d.shards*(1+d.replicas);
+
 -- vmotter-query: postgresql/installation_inventory.sql
 SELECT p.id, p.name, p.roles, h.id AS worker_id, h.worker_name,
        extract(epoch FROM h.installed_at)::bigint AS installed_at, h.version,

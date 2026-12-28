@@ -104,6 +104,7 @@ pub fn device_keys_script(generation: i64, keys: &[String]) -> Result<String> {
 #[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InitialSsh {
+    Valkey { service: Uuid },
     Key { public_key: String },
     Password { hash: String },
 }
@@ -111,6 +112,7 @@ pub enum InitialSsh {
 impl InitialSsh {
     pub(crate) fn validate(&mut self) -> Result<()> {
         match self {
+            Self::Valkey { service } => ensure!(!service.is_nil(), "missing Valkey service"),
             Self::Key { public_key } => *public_key = device_public_key(public_key)?,
             Self::Password { hash } => {
                 let Some((salt, digest)) = hash.strip_prefix("$6$").and_then(|value| value.split_once('$')) else {
@@ -129,6 +131,7 @@ impl InitialSsh {
 
     fn cloud_config(&self) -> serde_json::Value {
         match self {
+            Self::Valkey { .. } => unreachable!("dedicated seed"),
             Self::Key { public_key } => json!({
                 "ssh_pwauth": false,
                 "ssh_authorized_keys": [public_key],
@@ -170,7 +173,18 @@ pub(crate) fn guest_seed(
     let network = files.path().join("network-config");
     let image = files.path().join("seed.iso");
 
-    let mut config = initial_ssh.map(InitialSsh::cloud_config).unwrap_or_else(|| json!({}));
+    let mut config = if let Some(InitialSsh::Valkey { service }) = initial_ssh {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(user_ca.is_none() && device_keys.is_empty() && network_config.is_some(), "invalid service network");
+        let path = PathBuf::from(format!("/var/lib/vmotter/valkey/{service}/user-data"));
+        let meta = path.symlink_metadata()?;
+        ensure!(meta.is_file() && meta.uid() == 0 && meta.mode() & 0o077 == 0
+                && meta.len() <= 32 * 1024 * 1024, "invalid service seed");
+        let body = fs::read_to_string(path)?;
+        serde_json::from_str(body.strip_prefix("#cloud-config\n").context("invalid service user data")?)?
+    } else {
+        initial_ssh.map(InitialSsh::cloud_config).unwrap_or_else(|| json!({}))
+    };
     if let Some(user_ca) = user_ca {
         let host_key = files.path().join("host-key");
         run(
